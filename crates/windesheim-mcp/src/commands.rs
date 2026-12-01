@@ -2,8 +2,8 @@ use std::io::Write;
 
 use wh_auth::{AdfsOptions, Endpoints};
 use wh_session::{
-    Config, KeyringStore, Paths, SessionError, SessionManager, Source, SourceState, SourceStatus,
-    normalize_account,
+    Config, KeyStorage, KeyringStore, Paths, SessionError, SessionManager, Source, SourceState,
+    SourceStatus, normalize_account,
 };
 
 use crate::terminal::TerminalMfa;
@@ -34,6 +34,11 @@ pub fn render_sources(sources: &[SourceStatus]) -> String {
             format!("  {:<13} {state}\n", s.source.as_str())
         })
         .collect()
+}
+
+/// The doctor line that says where the session key is kept.
+pub fn key_storage_line(storage: KeyStorage) -> String {
+    format!("Key store:  {storage}")
 }
 
 pub async fn setup(account: Option<String>) -> CliResult {
@@ -119,6 +124,7 @@ pub async fn doctor() -> CliResult {
         Ok(_) => println!("Password:   found"),
         Err(e) => println!("Password:   {e}"),
     }
+    println!("{}", key_storage_line(m.key_storage()));
     let mut checks = Vec::new();
     for source in Source::ALL {
         let state = match m.ensure(source).await {

@@ -96,6 +96,19 @@ mod tests {
     }
 
     #[test]
+    fn renders_key_storage() {
+        use wh_session::KeyStorage;
+        assert_eq!(
+            commands::key_storage_line(KeyStorage::Keychain),
+            "Key store:  keychain"
+        );
+        assert_eq!(
+            commands::key_storage_line(KeyStorage::KeyFile),
+            "Key store:  key file (no keychain available)"
+        );
+    }
+
+    #[test]
     fn renders_sources() {
         use wh_session::{Source, SourceState, SourceStatus};
         let out = commands::render_sources(&[

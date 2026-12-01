@@ -2,7 +2,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use wh_auth::{AdfsOptions, Endpoints, MfaHandler};
-use wh_session::manager::{SessionManager, Source, SourceState};
+use wh_session::manager::{KeyStorage, SessionManager, Source, SourceState};
 use wh_session::{MemoryStore, SecretStore, SessionError, password_key};
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -351,4 +351,80 @@ async fn ensure_persists_cookies_when_a_probe_fails() {
     // the file is rewritten (fresh nonce) even though the probe failed
     let after = std::fs::read(dir.path().join("session.bin")).unwrap();
     assert_ne!(before, after);
+}
+
+/// A system without a usable keychain: every call fails like keyring does there.
+struct NoKeychain;
+impl SecretStore for NoKeychain {
+    fn get(&self, _key: &str) -> Result<Option<Vec<u8>>, SessionError> {
+        Err(SessionError::Keychain("no secret service".into()))
+    }
+    fn set(&self, _key: &str, _value: &[u8]) -> Result<(), SessionError> {
+        Err(SessionError::Keychain("no secret service".into()))
+    }
+    fn delete(&self, _key: &str) -> Result<(), SessionError> {
+        Err(SessionError::Keychain("no secret service".into()))
+    }
+}
+
+async fn ans_ok_server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/my/results"))
+        .respond_with(html("results".into()))
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn session_key_falls_back_to_a_key_file_without_keychain() {
+    let server = ans_ok_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ep = Endpoints::for_base(&server.uri().parse().unwrap());
+    let m = SessionManager::new(NoKeychain, dir.path(), ep.clone(), ACCOUNT.into());
+    assert_eq!(m.key_storage(), KeyStorage::KeyFile);
+    m.ensure(Source::Ans).await.unwrap();
+    let key = std::fs::read(dir.path().join("session.key")).unwrap();
+    assert_eq!(key.len(), 32);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.path().join("session.key"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // a second process reads the same key file and can decrypt the session
+    let m2 = SessionManager::new(NoKeychain, dir.path(), ep, ACCOUNT.into());
+    m2.ensure(Source::Ans).await.unwrap();
+    m2.status().await.unwrap();
+    assert_eq!(std::fs::read(dir.path().join("session.key")).unwrap(), key);
+}
+
+#[tokio::test]
+async fn keychain_session_key_is_used_when_available() {
+    let server = ans_ok_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = std::sync::Arc::new(MemoryStore::default());
+    let ep = Endpoints::for_base(&server.uri().parse().unwrap());
+    let m = SessionManager::new(Shared(secrets.clone()), dir.path(), ep, ACCOUNT.into());
+    assert_eq!(m.key_storage(), KeyStorage::Keychain);
+    m.ensure(Source::Ans).await.unwrap();
+    assert_eq!(
+        secrets.get(wh_session::SESSION_KEY).unwrap().unwrap().len(),
+        32
+    );
+    assert!(!dir.path().join("session.key").exists());
+    assert_eq!(m.key_storage(), KeyStorage::Keychain);
+}
+
+#[test]
+fn key_storage_describes_itself() {
+    assert_eq!(KeyStorage::Keychain.to_string(), "keychain");
+    assert_eq!(
+        KeyStorage::KeyFile.to_string(),
+        "key file (no keychain available)"
+    );
 }

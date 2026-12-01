@@ -1,6 +1,7 @@
 //! The re-auth ladder (spec §6.3): current session → silent ADFS SSO → silent Entra → LoginRequired.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -11,7 +12,7 @@ use wh_http::{Http, jar_from_json, jar_to_json};
 
 use crate::error::SessionError;
 use crate::secrets::{SESSION_KEY, SecretStore, password_key};
-use crate::store::{LockGuard, SessionData, SessionFile};
+use crate::store::{KeyFile, LockGuard, SessionData, SessionFile};
 
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 const TOKEN_MARGIN_SECS: u64 = 120;
@@ -76,9 +77,31 @@ pub struct Status {
     pub sources: Vec<SourceStatus>,
 }
 
+/// Where the session file's encryption key is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyStorage {
+    /// The OS keychain (the normal case).
+    Keychain,
+    /// `session.key` in the state dir, because no keychain is available.
+    KeyFile,
+}
+
+impl std::fmt::Display for KeyStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            KeyStorage::Keychain => "keychain",
+            KeyStorage::KeyFile => "key file (no keychain available)",
+        })
+    }
+}
+
 pub struct SessionManager<S: SecretStore> {
     secrets: S,
     file: SessionFile,
+    key_file: KeyFile,
+    /// Set once `key()` had to fall back to the key file.
+    key_file_used: AtomicBool,
     ep: Endpoints,
     account: String,
 }
@@ -119,8 +142,22 @@ impl<S: SecretStore> SessionManager<S> {
         Self {
             secrets,
             file: SessionFile::new(state_dir),
+            key_file: KeyFile::new(state_dir),
+            key_file_used: AtomicBool::new(false),
             ep,
             account,
+        }
+    }
+
+    /// Where the session key is kept: the keychain, or the key file when no keychain is
+    /// available (probes the keychain unless a key-file fallback already happened).
+    pub fn key_storage(&self) -> KeyStorage {
+        if self.key_file_used.load(Ordering::Relaxed) {
+            return KeyStorage::KeyFile;
+        }
+        match self.secrets.get(SESSION_KEY) {
+            Err(SessionError::Keychain(_)) => KeyStorage::KeyFile,
+            _ => KeyStorage::Keychain,
         }
     }
 
@@ -143,14 +180,25 @@ impl<S: SecretStore> SessionManager<S> {
             .set(&password_key(&self.account), password.as_bytes())
     }
 
+    /// The session key from the keychain (created there on first use); only when the keychain
+    /// itself is unavailable, from `session.key` in the state dir (spec §6.1).
     fn key(&self) -> Result<[u8; 32], SessionError> {
-        if let Some(k) = self.secrets.get(SESSION_KEY)? {
-            return k.try_into().map_err(|_| SessionError::Corrupt);
+        match self.secrets.get(SESSION_KEY) {
+            Ok(Some(k)) => return k.try_into().map_err(|_| SessionError::Corrupt),
+            Ok(None) => {
+                let mut k = [0u8; 32];
+                rand::fill(&mut k);
+                match self.secrets.set(SESSION_KEY, &k) {
+                    Ok(()) => return Ok(k),
+                    Err(SessionError::Keychain(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(SessionError::Keychain(_)) => {}
+            Err(e) => return Err(e),
         }
-        let mut k = [0u8; 32];
-        rand::fill(&mut k);
-        self.secrets.set(SESSION_KEY, &k)?;
-        Ok(k)
+        self.key_file_used.store(true, Ordering::Relaxed);
+        self.key_file.load_or_create()
     }
 
     async fn open(&self) -> Result<Open, SessionError> {

@@ -1,5 +1,6 @@
-//! Encrypted session file (XChaCha20-Poly1305, key in the keychain) plus a lock file, so several
-//! server processes share one session (spec §6.2). Format: `WHS1` | 24-byte nonce | ciphertext.
+//! Encrypted session file (XChaCha20-Poly1305, key in the keychain or, without one, in
+//! `session.key`) plus a lock file, so several server processes share one session (spec §6.2).
+//! Format: `WHS1` | 24-byte nonce | ciphertext.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -112,6 +113,63 @@ impl SessionFile {
                 }
                 Err(TryLockError::Error(e)) => return Err(e.into()),
             }
+        }
+    }
+}
+
+/// The session key on systems without a usable keychain: 32 random bytes in `session.key` in
+/// the state dir, owner-only (0600 on unix).
+pub struct KeyFile {
+    path: PathBuf,
+}
+
+impl KeyFile {
+    pub fn new(dir: &Path) -> Self {
+        Self {
+            path: dir.join("session.key"),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Read the key, or create it atomically: written in full to a temp file first, then linked
+    /// into place, so a concurrent reader never sees a partial key and an existing key is never
+    /// replaced.
+    pub fn load_or_create(&self) -> Result<[u8; 32], SessionError> {
+        if let Some(key) = self.read()? {
+            return Ok(key);
+        }
+        if let Some(dir) = self.path.parent() {
+            create_private_dir(dir)?;
+        }
+        let mut key = [0u8; 32];
+        rand::fill(&mut key);
+        let tmp = self
+            .path
+            .with_extension(format!("key.{}.tmp", std::process::id()));
+        write_private(&tmp, &key)?;
+        let linked = std::fs::hard_link(&tmp, &self.path);
+        let _ = std::fs::remove_file(&tmp);
+        match linked {
+            Ok(()) => Ok(key),
+            // another process won the race: use its key
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.read()?.ok_or(SessionError::Corrupt)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn read(&self) -> Result<Option<[u8; 32]>, SessionError> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => bytes
+                .try_into()
+                .map(Some)
+                .map_err(|_| SessionError::Corrupt),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
         }
     }
 }
@@ -250,6 +308,41 @@ mod tests {
         ));
         drop(guard);
         b.lock(Duration::from_millis(120)).await.unwrap();
+    }
+
+    #[test]
+    fn key_file_is_created_once_and_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let kf = KeyFile::new(&state);
+        assert!(!kf.path().exists());
+        let k1 = kf.load_or_create().unwrap();
+        let k2 = KeyFile::new(&state).load_or_create().unwrap();
+        assert_eq!(k1, k2);
+        assert_ne!(k1, [0u8; 32]);
+        assert_eq!(std::fs::read(kf.path()).unwrap(), k1.to_vec());
+        // only session.key is left behind (no temp files)
+        let names: Vec<_> = std::fs::read_dir(&state)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, vec!["session.key".to_string()]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(kf.path()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn short_key_file_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let kf = KeyFile::new(dir.path());
+        std::fs::write(kf.path(), b"too short").unwrap();
+        assert!(matches!(kf.load_or_create(), Err(SessionError::Corrupt)));
+        // and it is not silently replaced
+        assert_eq!(std::fs::read(kf.path()).unwrap(), b"too short");
     }
 
     #[test]
