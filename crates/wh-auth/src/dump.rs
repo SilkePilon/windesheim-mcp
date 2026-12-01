@@ -1,7 +1,8 @@
 //! Structural outlines of login pages that were not recognised (spec §7), so a changed site can
 //! be diagnosed without the page's secrets. This is an allowlist: the outline lists elements with
 //! a few structural attributes, URLs without query or fragment, the length (never the content) of
-//! form values, and short visible text with e-mail addresses and account numbers removed. Scripts
+//! form values (except a few allowlisted control inputs and submit labels, see `field_value`),
+//! `[hidden]` for elements hidden by attribute or inline style, and short visible text with e-mail addresses and account numbers removed. Scripts
 //! and styles appear only as their size (plus `$Config` key names); comments are dropped.
 
 use std::path::PathBuf;
@@ -23,6 +24,10 @@ const OPAQUE: [&str; 7] = [
     "script", "style", "noscript", "iframe", "noembed", "noframes", "xmp",
 ];
 const MAX_TEXT: usize = 200;
+/// Inputs whose value is shown (see [`field_value`]): they steer the ADFS page, carry no secret.
+const CONTROL_INPUTS: [&str; 2] = ["AuthMethod", "complete"];
+/// Longer control values and submit labels are shown only as their length.
+const MAX_CONTROL_VALUE: usize = 40;
 /// URL path segments this long are shown only as their length.
 const MAX_SEGMENT: usize = 24;
 const MAX_OUTLINE: usize = 512 * 1024;
@@ -169,14 +174,60 @@ fn element_line(el: &ElementRef<'_>) -> String {
     }
     if FORM_FIELDS.contains(&e.name()) {
         if let Some(v) = e.attr("value") {
-            line.push_str(&format!(" value={}", chars(v)));
+            line.push_str(&format!(" value={}", field_value(el, v)));
         }
         let text: String = el.text().collect();
         if !text.trim().is_empty() && e.name() != "select" {
             line.push_str(&format!(" text={}", chars(&text)));
         }
     }
+    if hidden(el) {
+        line.push_str(" [hidden]");
+    }
     line
+}
+
+/// A form field's value: only the length, except for the allowlisted control inputs (ADFS's
+/// `AuthMethod`, `complete` and a short `__EVENTTARGET`, which say which step the page is at) and
+/// the label of a submit input. Those are shown when they are plain and short; never a
+/// `Context`, token or user name.
+fn field_value(el: &ElementRef<'_>, value: &str) -> String {
+    let e = el.value();
+    let short = value.chars().count() <= MAX_CONTROL_VALUE;
+    let control = e
+        .attr("name")
+        .is_some_and(|n| CONTROL_INPUTS.contains(&n) || n == "__EVENTTARGET");
+    if control && short {
+        if value.is_empty() {
+            return "\"\"".to_owned();
+        }
+        return token(value);
+    }
+    let submit = e.name() == "input"
+        && e.attr("type")
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("submit"));
+    if submit
+        && short
+        && let Some(label) = visible_text(value)
+        && !label.starts_with("[text")
+    {
+        return format!("\"{label}\"");
+    }
+    chars(value)
+}
+
+/// Hidden by the `hidden` attribute or an inline `display: none`.
+fn hidden(el: &ElementRef<'_>) -> bool {
+    let e = el.value();
+    e.attr("hidden").is_some()
+        || e.attr("style").is_some_and(|style| {
+            let style: String = style
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .to_ascii_lowercase();
+            style.contains("display:none")
+        })
 }
 
 /// Size, and for scripts the `$Config` page id and key names and the defined function names.
@@ -355,8 +406,55 @@ mod tests {
         no_secrets(&out);
         line_with(&out, &["form#loginForm", "method=post", "action=/adfs/ls/"]);
         line_with(&out, &["input#context", "name=Context", "value=<12 chars>"]);
-        line_with(&out, &["name=AuthMethod", "value=<22 chars>"]);
+        // a known control value, not a secret (see `control_inputs_show_their_values_...`)
+        line_with(&out, &["name=AuthMethod", "value=AzureMfaAuthentication"]);
         line_with(&out, &["name=SAMLResponse", "value=<9 chars>"]);
+    }
+
+    #[test]
+    fn control_inputs_show_their_values_on_the_real_page() {
+        let out = redact(NUMBER);
+        no_secrets(&out);
+        line_with(
+            &out,
+            &[
+                "input#authMethod",
+                "name=AuthMethod",
+                "value=AzureMfaAuthentication",
+            ],
+        );
+        line_with(&out, &["input#context", "name=Context", "value=<12 chars>"]);
+        line_with(&out, &["input#complete", "name=complete", "value=False"]);
+        line_with(&out, &["name=__EVENTTARGET", r#"value="""#]);
+        // the user name stays a length
+        line_with(&out, &["name=UserName", "value=<30 chars>"]);
+        // `style="display: none;"`
+        line_with(&out, &["div#waitingWheelDiv", "[hidden]"]);
+    }
+
+    #[test]
+    fn submit_labels_and_hidden_elements_are_marked() {
+        let out = redact(
+            r#"<form id="f"><input id="signInButton" type="submit" value="Aanmelden" />
+            <input type="Submit" value="Mail s1234567@student.windesheim.nl" />
+            <input type="submit" value="SECRETSECRETSECRETSECRETSECRETSECRETSECRET" />
+            <input name="__EVENTTARGET" value="SECRET-TARGET-THAT-IS-FAR-TOO-LONG-TO-SHOW-HERE" />
+            <input name="complete" value="SECRET with spaces" />
+            <div id="a" hidden>x</div><div id="b" style="DISPLAY : none">y</div>
+            <div id="c" style="display:block">z</div></form>"#,
+        );
+        no_secrets(&out);
+        line_with(
+            &out,
+            &["input#signInButton", "type=submit", r#"value="Aanmelden""#],
+        );
+        line_with(&out, &["type=Submit", r#"value="Mail [redacted]""#]);
+        line_with(&out, &["type=submit", "value=<42 chars>"]);
+        line_with(&out, &["name=__EVENTTARGET", "value=<47 chars>"]);
+        line_with(&out, &["name=complete", "value=<18 chars>"]);
+        line_with(&out, &["div#a", "[hidden]"]);
+        line_with(&out, &["div#b", "[hidden]"]);
+        assert!(!line_with(&out, &["div#c"]).contains("[hidden]"), "{out}");
     }
 
     #[test]
