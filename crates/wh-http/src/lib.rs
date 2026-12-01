@@ -1,1 +1,5 @@
-//! Part of windesheim-mcp v2. See docs/superpowers/specs/2026-12-01-windesheim-mcp-v2-design.md.
+//! HTTP client and HTML form helpers shared by all windesheim-mcp crates.
+
+pub mod forms;
+
+pub use forms::{AUTOPOST_FIELDS, Form, find_autopost, parse_forms, text_of};
