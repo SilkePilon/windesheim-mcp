@@ -55,7 +55,10 @@ async fn credentials_come_from_the_keychain() {
     let server = MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();
     let m = manager(&server, dir.path());
-    assert_eq!(m.credentials().unwrap().password, "pw");
+    // WINDESHEIM_PASSWORD wins over the keychain (see `password_from` unit tests)
+    if std::env::var_os("WINDESHEIM_PASSWORD").is_none() {
+        assert_eq!(m.credentials().unwrap().password, "pw");
+    }
     let empty = SessionManager::new(
         MemoryStore::default(),
         dir.path(),

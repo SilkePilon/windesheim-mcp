@@ -98,6 +98,22 @@ fn login_required(e: AuthError) -> SessionError {
     }
 }
 
+/// Which password to use: `WINDESHEIM_PASSWORD` (`env`, when non-empty) wins; otherwise the
+/// keychain. The keychain is only asked when the env var is unset or empty, and its error is
+/// returned as is (a system without a keychain then needs the env var).
+pub fn password_from(
+    env: Option<String>,
+    keychain: impl FnOnce() -> Result<Option<Vec<u8>>, SessionError>,
+) -> Result<String, SessionError> {
+    if let Some(pw) = env.filter(|p| !p.is_empty()) {
+        return Ok(pw);
+    }
+    match keychain()? {
+        Some(bytes) => String::from_utf8(bytes).map_err(|_| SessionError::Corrupt),
+        None => Err(SessionError::NoPassword),
+    }
+}
+
 impl<S: SecretStore> SessionManager<S> {
     pub fn new(secrets: S, state_dir: &Path, ep: Endpoints, account: String) -> Self {
         Self {
@@ -113,13 +129,9 @@ impl<S: SecretStore> SessionManager<S> {
     }
 
     pub fn credentials(&self) -> Result<Credentials, SessionError> {
-        let password = match self.secrets.get(&password_key(&self.account))? {
-            Some(bytes) => String::from_utf8(bytes).map_err(|_| SessionError::Corrupt)?,
-            None => std::env::var("WINDESHEIM_PASSWORD")
-                .ok()
-                .filter(|p| !p.is_empty())
-                .ok_or(SessionError::NoPassword)?,
-        };
+        let password = password_from(std::env::var("WINDESHEIM_PASSWORD").ok(), || {
+            self.secrets.get(&password_key(&self.account))
+        })?;
         Ok(Credentials {
             username: self.account.clone(),
             password,
@@ -358,5 +370,55 @@ impl<S: SecretStore> SessionManager<S> {
             self.secrets.delete(&password_key(&self.account))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keychain_down() -> Result<Option<Vec<u8>>, SessionError> {
+        Err(SessionError::Keychain("no secret service".into()))
+    }
+
+    #[test]
+    fn env_password_wins_over_keychain() {
+        let pw = password_from(Some("from-env".into()), || {
+            panic!("keychain must not be asked when the env var is set")
+        })
+        .unwrap();
+        assert_eq!(pw, "from-env");
+    }
+
+    #[test]
+    fn empty_env_falls_back_to_keychain() {
+        let pw =
+            password_from(Some(String::new()), || Ok(Some(b"from-keychain".to_vec()))).unwrap();
+        assert_eq!(pw, "from-keychain");
+        let pw = password_from(None, || Ok(Some(b"from-keychain".to_vec()))).unwrap();
+        assert_eq!(pw, "from-keychain");
+    }
+
+    #[test]
+    fn keychain_error_without_env_is_returned() {
+        let err = password_from(None, keychain_down).unwrap_err();
+        assert!(
+            matches!(err, SessionError::Keychain(ref m) if m == "no secret service"),
+            "{err:?}"
+        );
+        // with the env var the broken keychain does not matter
+        assert_eq!(password_from(Some("e".into()), keychain_down).unwrap(), "e");
+    }
+
+    #[test]
+    fn nothing_anywhere_is_no_password() {
+        assert!(matches!(
+            password_from(None, || Ok(None)),
+            Err(SessionError::NoPassword)
+        ));
+        assert!(matches!(
+            password_from(None, || Ok(Some(vec![0xff, 0xfe]))),
+            Err(SessionError::Corrupt)
+        ));
     }
 }

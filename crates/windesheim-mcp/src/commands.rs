@@ -67,7 +67,16 @@ pub async fn setup(account: Option<String>) -> CliResult {
     if password.is_empty() {
         return Err("no password given".into());
     }
-    manager(&paths)?.store_password(&password)?;
+    match manager(&paths)?.store_password(&password) {
+        Err(SessionError::Keychain(e)) => {
+            return Err(format!(
+                "could not store the password in the OS keychain ({e}); on a system without a \
+                 keychain, set WINDESHEIM_PASSWORD in the environment instead"
+            )
+            .into());
+        }
+        other => other?,
+    }
     println!("Password stored in the keychain.\nNext: windesheim-mcp login");
     Ok(())
 }
