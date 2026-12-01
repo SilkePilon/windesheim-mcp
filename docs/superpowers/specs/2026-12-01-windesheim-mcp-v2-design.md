@@ -1,0 +1,258 @@
+# windesheim-mcp v2 — design
+
+Date: 2026-12-01 · Status: approved design, pre-implementation · Branch: `v2` (v1 = Python/Playwright, tag `v1`)
+
+## 1. Goal
+
+Rebuild windesheim-mcp from scratch in Rust as a fast, browser-free MCP server that any Windesheim student can
+install in one step. It gives an AI agent correct, complete access to the student's own data on Ans, Brightspace and
+mijn.windesheim.nl, plus a small set of confirmed write actions.
+
+### Why a rewrite
+
+- v1 drives a headless Firefox for login and for every Ans request: heavy on RAM/CPU and slow.
+- v1 misses data: the Ans `go_to` link opens the *Uploads* tab even when a result exists, and v1 concluded
+  "not graded yet" (a graded 8/8 assignment showed as submitted).
+- v1 blamed "logged in elsewhere" on plain HTTP. The real cause is Ans allowing **one session per user**.
+- Installing needs Python, uv and a Playwright browser.
+
+### Decisions
+
+| Topic | Decision |
+|---|---|
+| Audience | Windesheim students only; all hosts and IdP details are fixed in code |
+| Language | Rust (edition 2024), single static binary per OS |
+| Browser | None. Everything over HTTP (verified in a spike, §3) |
+| Sources | Ans, Brightspace, mijn.windesheim.nl. **Outlook excluded** (§3.5) |
+| Write actions | Ans upload + submit, Brightspace submit, mark announcements read; all confirmed |
+| UI screens (MCP Apps) | Removed. Text + structured JSON only |
+| Personal vault sync | Not in the server. Scripts use the CLI mirror (§6.4) |
+| Multiple AI clients | Shared encrypted session on disk with a file lock; no daemon |
+| Credentials | Password in the OS keychain; session kept alive as long as the sites allow |
+| Distribution | GitHub Releases binaries + `.mcpb` bundles + official MCP Registry |
+| Repo | Same repo, branch `v2`, replaces `main` at release |
+
+### Non-goals
+
+Other schools; Outlook/mail; Teams; any action that changes data other than the four confirmed write actions; a GUI.
+
+## 2. Standards and dependencies
+
+- **MCP spec 2026-07-28** (stateless core, `server/discover`, cacheable list results with `ttlMs`/`cacheScope`,
+  MRTR elicitation, Tasks as official extension), backwards compatible with **2025-11-25** clients.
+- **rmcp 3.12** (official Rust SDK), features `server`, `macros`, `schemars`, `elicitation`, `transport-io`.
+
+Features used:
+
+| Feature | Use |
+|---|---|
+| Tool annotations | `readOnlyHint` on all reads; `destructiveHint` on `ans_submit`; `idempotentHint` where true |
+| `outputSchema` + `structuredContent` (`Json<T>`) | Every tool returns typed JSON plus a short text summary |
+| Elicitation (form mode) | Confirmation of write actions; entering a 6-digit 2FA code |
+| Tasks extension | `login` (waits for Authenticator), large downloads, building the search index |
+| Resources / resource links | Files as `windesheim://ans/...` and `windesheim://bs/...` links, fetched on demand |
+| Cacheable results | Course lists, schedule, content trees cached briefly |
+| Prompts | `weekplanning`, `feedback_samenvatting` |
+
+Fallback when a client lacks elicitation or tasks: write tools first return a preview plus a one-time
+`confirm_token`; calling again with the token performs the action. `login` returns the 2FA number in its first
+result and a `login_wait` tool completes it.
+
+Rust crates (latest stable on 2026-12-01): `tokio` 1.54, `reqwest` 0.13 (rustls) + `reqwest_cookie_store` 0.10 +
+`cookie_store` 0.22, `scraper` 0.29, `serde`, `schemars` 1.2, `keyring` 4.2, `chacha20poly1305` 0.11,
+`fd-lock` 4, `thiserror` 2, `clap` 4.6, `tracing`, `directories`, `notify-rust`; tests: `insta` 1.49, `wiremock` 0.6.
+Toolchain: rustc 1.99, MSRV = rmcp's (1.88) or higher as needed.
+
+## 3. Spike findings (2026-12-01, real account, plain HTTP)
+
+Browser user agent: a current Firefox UA string. All flows below worked end to end without a browser.
+
+### 3.1 Login (ADFS + Azure MFA)
+
+1. Ans start: `GET https://ans.app/saml/surf/index?idp_sso_target_url=https://engine.surfconext.nl/authentication/idp/single-sign-on/key:20230503/7c588283e83a906442b0591b722db36b`
+   → SURFconext → `sts.windesheim.nl/adfs/ls/?SAMLRequest=…`.
+2. ADFS page has `form#loginForm` with `UserName`, `Password`, `AuthMethod=FormsAuthentication`, `Kmsi`.
+3. After the password, ADFS shows `form#options` (method choice: `AzureMfaAuthentication` or `ADFS.SCSA` =
+   SURFnet TFA). POST `AuthMethod=AzureMfaAuthentication`.
+4. The MFA page holds the 2-digit number (`#validationEntropyNumber`, fallback: lone 2-digit text node) and a
+   `form#loginForm` with `AuthMethod`, `Context`, `complete=False`, `__EVENTTARGET`.
+5. Poll: re-POST that form every 3 s. After approval the response contains an auto-submit form with `SAMLResponse`
+   (approved after ~7 polls in the spike). Timeout 150 s.
+6. Follow auto-submit forms: ADFS → `engine.surfconext.nl/authentication/sp/consume-assertion` →
+   `ans.app/saml/surf/consume` → logged in.
+7. Code variant (TOTP/hardware token): `#verificationCodeInput` + `#signInButton`, error text in `#errorText`,
+   max 3 attempts (behaviour known from v1).
+
+Auto-submit forms must be parsed with a real HTML parser: `wresult` values contain unescaped `>`.
+
+### 3.2 Ans
+
+- HTML only (Rails + Turbo); `/results/{id}.json` returns only id/timestamps. Parse HTML.
+- Useful pages: `/universities/178/courses/716245/assignments`, `/results/{result_id}` (scores per question +
+  links to `/…/grading/view/{id}?nav=result`, `/…/results/{id}/files`, `/…/results/{id}/objectives`),
+  `/my/results` (recent results feed; older via `/my/results.turbo_stream?month=YYYY-MM-DD`),
+  `/my/schedule?date=…` (planning, links `/routing/assignments/{id}`), `/uploads/{id}/download`.
+- The assignment's Uploads page links the result as `/results/{id}`; use that, never infer status from the tab.
+- One session per user: a new login ends the other session (`/users/sign_in?reason=session_limited`). The session
+  cookie `__Host-ans_session` rotates on every response and must be stored after each request.
+
+### 3.3 Brightspace
+
+- `GET /d2l/login` with a live ADFS session goes straight to an auto-submit `SAMLResponse` (no 2FA) → SURFconext
+  → `/d2l/lp/auth/login/samlLogin.d2l` → `/d2l/shibbolethSSO/lelogin.d2l` (JS redirect) →
+  `GET /d2l/lp/auth/login/ProcessLoginActions.d2l` → `/d2l/home`.
+- Valence API then works with cookies (`/d2l/api/lp/1.43/users/whoami`, enrollments, …).
+
+### 3.4 mijn.windesheim.nl
+
+- Angular SPA, config at `/assets/config/config.json`: Entra tenant `e36377b7-70c4-4493-a338-095918d327e9`,
+  client `65c5ba5a-cc2d-4778-bdbe-5ea6c96383b2`, redirect `https://mijn.windesheim.nl/auth`,
+  API `https://graph-windesheim.azurewebsites.net/api/graphql`, scope
+  `api://65c5ba5a-cc2d-4778-bdbe-5ea6c96383b2/Studenten_Role_Test`.
+- Entra is federated to the same ADFS. Auth code + PKCE: authorize → ADFS (SSO, no 2FA) → WS-Fed `wresult`
+  form to `login.microsoftonline.com/login.srf` → `CmsiInterrupt` (POST `/appverify` with `ContinueAuth=true`,
+  `ctx`, `flowToken`, `canary`) → `KmsiInterrupt` (POST `/kmsi`, `LoginOptions=1`) → `form_post` with `code` →
+  token endpoint with `Origin: https://mijn.windesheim.nl`. Token has `amr: [pwd, mfa]`.
+- GraphQL requires header `X-App-Version: 3.0.0` (else "Je applicatie is verouderd").
+- Queries available include `schedule(fromDate,toDate,sources)`, `latestTestResults`, `testResultsOrw`,
+  `studyProgressWOS`, `studyPlan`, `results`, `news`, `announcements`, `userMessages`, `me`, `profile`.
+  Introspection is enabled; generate a schema snapshot for typed queries.
+
+### 3.5 Outlook (excluded)
+
+User consent for third-party apps is blocked by Windesheim (AADSTS90094) and Thunderbird's app is disabled
+(AADSTS7000112). Mail is only reachable by impersonating Microsoft's own Outlook web client, whose token can also
+send and delete mail. That bypasses a deliberate school policy, may violate Microsoft's terms and can break at any
+time, so Outlook is out of scope until an official route exists.
+
+### 3.6 Session lifetimes
+
+- Microsoft: `ESTSAUTHPERSISTENT` 90 days (after KMSI) → silent Entra re-auth for mijn.windesheim.
+- ADFS: session cookies only (KMSI does not produce a persistent cookie) → Ans/Brightspace need a full login
+  with 2FA once the ADFS SSO session lapses (hours to a day).
+
+## 4. Architecture
+
+One binary, `windesheim-mcp`, from a Cargo workspace:
+
+| Crate | Responsibility | Depends on |
+|---|---|---|
+| `wh-http` | Shared HTTP client (UA, timeouts, retry), HTML form parser, auto-submit follower | `reqwest`, `scraper` |
+| `wh-auth` | ADFS login + MFA (number/code), SAML/WS-Fed, SURFconext, Entra interrupts, PKCE token exchange | `wh-http` |
+| `wh-session` | Encrypted shared session store, file lock, keychain access, re-auth ladder | `wh-auth`, `keyring`, `fd-lock`, `chacha20poly1305` |
+| `wh-ans` | Ans client + pure HTML parsers; upload/submit | `wh-session` |
+| `wh-brightspace` | Valence client; dropbox submit; mark read | `wh-session` |
+| `wh-mijn` | GraphQL client for mijn.windesheim.nl | `wh-session` |
+| `wh-core` | Cross-source logic: `whats_new`, `deadlines`, `schedule`, `search` index | source crates |
+| `wh-mcp` | rmcp server: tools, prompts, resources, confirmation flow, task handling | all above |
+| `windesheim-mcp` (bin) | CLI: `serve` (default), `setup`, `login`, `status`, `logout`, `doctor`, tool mirror | `wh-mcp`, `clap` |
+
+Data flow: tool call → `wh-mcp` → source client → `wh-session::get(source)` → valid cookies/token (re-auth if
+needed) → HTTP → parser → typed struct → `structuredContent` + text.
+
+Parsers are pure functions `fn(&str) -> Result<T, ParseError>` so they can be snapshot-tested on fixtures.
+
+## 5. Tools
+
+Read-only unless marked ✍️ (requires confirmation).
+
+| Group | Tool | Notes |
+|---|---|---|
+| Session | `login` | Task. First update carries the 2FA number (+ OS notification); code via elicitation |
+| | `login_wait`, `login_code` | Fallbacks for clients without tasks / elicitation |
+| | `status` | Account, per-source session state, expected expiry |
+| | `logout` | Clears session (keeps password unless asked) |
+| Overview | `whats_new(since?)` | New results (Ans + Osiris), announcements, messages, news, new assignments |
+| | `deadlines(from?, to?)` | Ans + Brightspace assignments and calendar, merged and sorted |
+| | `schedule(from?, to?)` | Timetable from mijn.windesheim |
+| | `search(query, sources?)` | Local index over course content, files, assignments, announcements |
+| Ans | `ans_assignments(course?, status?)` | |
+| | `ans_result(assignment)` | Points per criterion, chosen level, all level descriptions, teacher comments, files |
+| | `ans_download(file)` | Returns path or resource link |
+| | ✍️ `ans_upload(assignment, path)` | |
+| | ✍️ `ans_submit(assignment)` | `destructiveHint` |
+| Brightspace | `bs_courses`, `bs_content(course, path?)`, `bs_download(item)` | |
+| | `bs_assignments(course?)`, `bs_grades(course?)`, `bs_announcements(course?, unread?)`, `bs_calendar(from?, to?)` | |
+| | ✍️ `bs_submit(assignment, path)`, ✍️ `bs_mark_read(announcement)` | |
+| mijn | `study_progress`, `official_results`, `mijn_news` | `mijn_news` = news + announcements + personal messages |
+| Prompts | `weekplanning`, `feedback_samenvatting` | |
+
+Tool names and descriptions in English; source data passed through as-is (mostly Dutch).
+
+## 6. Login and session
+
+### 6.1 Setup
+
+`windesheim-mcp setup` asks for the student number (`s1234567` → `s1234567@student.windesheim.nl`) and the
+password, stores the password in the OS keychain (Windows Credential Manager, macOS Keychain, Linux Secret
+Service). Fallback: `WINDESHEIM_PASSWORD` env var (also how `.mcpb` `user_config` passes it).
+
+### 6.2 Session store
+
+- One file in the platform state dir (`directories`), encrypted with ChaCha20-Poly1305; key in the keychain;
+  file mode 0600.
+- Contents: cookie jar (ADFS, SURFconext, Ans, Brightspace, Microsoft), Entra tokens, timestamps, version.
+- `fd-lock` around read-modify-write. Ans requests hold the lock for the request and save the rotated cookie
+  immediately, so several server processes share one Ans session.
+
+### 6.3 Re-auth ladder
+
+1. Use the current session.
+2. Silent ADFS SSO (no 2FA) for Ans/Brightspace.
+3. Silent Entra re-auth via the persistent Microsoft cookie for mijn.windesheim.
+4. Otherwise return `login_required` telling the agent to call `login`.
+
+Ans logins happen only when needed; when a login ends the browser's Ans session, the tool says so.
+
+### 6.4 CLI mirror
+
+Every tool is also a subcommand with `--json` output (e.g. `windesheim-mcp ans result <id> --json`) for scripts.
+
+## 7. Errors and testing
+
+Errors (`thiserror`): `LoginRequired`, `WrongPassword`, `MfaDenied`, `MfaTimeout`, `SiteChanged { page, detail }`,
+`Upstream { status }`, `NotFound`, `ConfirmationRequired`. Tool errors are `isError` results with a clear message
+and next step.
+
+Parsers never guess. Missing expected structure → `SiteChanged`, with the page saved (redacted) in the debug dir.
+
+Tests:
+- Parser snapshot tests (`insta`) on anonymised fixtures from the spike; a scrubber removes names and numbers.
+- Login flows (ADFS → SURFconext → Ans/Brightspace; Entra) against `wiremock`.
+- MCP layer via an rmcp client over an in-memory transport (tool list, schemas, annotations, confirm flow).
+- Live smoke tests behind `--features live`, run manually.
+- CI on Linux, macOS, Windows: `cargo fmt --check`, `clippy -D warnings`, tests.
+
+`windesheim-mcp doctor` checks keychain, session, and each source.
+
+Security: never log secrets (redacting `tracing` layer), no secrets in debug dumps, minimal scopes, read-only by
+default, write tools always confirmed.
+
+## 8. Release
+
+- Tag `v1` on the Python version; develop on `v2`; replace `main` at the first v2 release.
+- `dist` (axodotdev) builds Linux x86_64/aarch64 (musl, static), macOS universal, Windows x86_64, plus shell and
+  PowerShell installers, on tag.
+- CI packs a `.mcpb` per platform (`server.type: binary`, `user_config` for student number and a `sensitive`
+  password) and publishes `server.json` (`io.github.silkepilon/windesheim-mcp`, `registryType: mcpb`,
+  `fileSha256`) to the MCP Registry with `mcp-publisher`.
+- README: install per client (Claude Desktop `.mcpb`, `claude mcp add`, T3 Code, OpenCode, Cursor), disclaimer,
+  privacy notes. MIT licence; keep NorthProt attribution if any Brightspace logic is ported.
+
+## 9. Phases
+
+Each phase gets its own implementation plan.
+
+1. Workspace, `wh-http`, `wh-auth`, `wh-session`, CLI `setup`/`login`/`status`/`doctor`.
+2. `wh-ans` + Ans tools.
+3. `wh-brightspace` + Brightspace tools.
+4. `wh-mijn` + mijn tools.
+5. `wh-core`: `whats_new`, `deadlines`, `schedule`, `search`; prompts.
+6. Release pipeline, `.mcpb`, Registry, README; migrate the author's vault script to the CLI mirror.
+
+## 10. Open points
+
+- `bs_submit`: confirm the Valence dropbox submission endpoint works with session cookies (needs XSRF token?).
+- `sources` enum values for `schedule` and which personal-message query arguments are required (`userMessages`
+  needs `windesheimId`).
+- Exact ADFS SSO lifetime (measure during phase 1).
