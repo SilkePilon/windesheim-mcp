@@ -1,123 +1,250 @@
-//! Redacted copies of login pages that were not recognised (spec §7), so a changed site can be
-//! diagnosed without the page's secrets: form values, SSO payloads, tokens, query strings,
-//! e-mail addresses and student/staff numbers are replaced before anything leaves memory.
+//! Structural outlines of login pages that were not recognised (spec §7), so a changed site can
+//! be diagnosed without the page's secrets. This is an allowlist: the outline lists elements with
+//! a few structural attributes, URLs without query or fragment, the length (never the content) of
+//! form values, and short visible text with e-mail addresses and account numbers removed. Scripts
+//! and styles appear only as their size (plus `$Config` key names); comments are dropped.
 
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use regex::{Captures, Regex};
+use regex::Regex;
+use scraper::{ElementRef, Html, Node};
+use url::Url;
 use wh_http::{Page, safe_url};
 
-/// Input values that are safe and useful to keep (which ADFS form or state it was).
-const KEEP_VALUES: [&str; 8] = [
-    "",
-    "True",
-    "False",
-    "true",
-    "false",
-    "AzureMfaAuthentication",
-    "FormsAuthentication",
-    "ADFS.SCSA",
+/// Attributes printed as-is (when they are a plain token).
+const PLAIN_ATTRS: [&str; 5] = ["type", "name", "for", "role", "method"];
+/// Attributes printed as scheme://host/path (or a relative path).
+const URL_ATTRS: [&str; 3] = ["action", "href", "src"];
+/// Elements whose value and content are never shown, only their length.
+const FORM_FIELDS: [&str; 5] = ["input", "textarea", "select", "option", "button"];
+/// Elements whose content is raw text (not parsed into elements): shown only as their size.
+const OPAQUE: [&str; 7] = [
+    "script", "style", "noscript", "iframe", "noembed", "noframes", "xmp",
 ];
+const MAX_TEXT: usize = 200;
+const MAX_OUTLINE: usize = 512 * 1024;
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|e| panic!("invalid static regex {pattern}: {e}"))
 }
 
-static VALUE_ATTR: LazyLock<Regex> = LazyLock::new(|| {
-    re(r#"(?is)(<(?:input|button|option)\b[^>]*?\bvalue\s*=\s*)("[^"]*"|'[^']*'|[^\s>"']+)"#)
-});
-static TEXTAREA: LazyLock<Regex> =
-    LazyLock::new(|| re(r"(?is)(<textarea\b[^>]*>).*?(</textarea>)"));
-static META: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<meta\b[^>]*>"));
-static META_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r#"(?is)\b(?:name|property)\s*=\s*(?:"[^"]*(?:token|csrf|nonce)[^"]*"|'[^']*(?:token|csrf|nonce)[^']*'|[^\s>"']*(?:token|csrf|nonce)[^\s>"']*)"#,
-    )
-});
-static META_CONTENT: LazyLock<Regex> =
-    LazyLock::new(|| re(r#"(?is)(\bcontent\s*=\s*)("[^"]*"|'[^']*'|[^\s>"']+)"#));
-static DATA_ATTR: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r#"(?is)(\bdata-[a-z0-9_.-]*(?:token|csrf|ctx|context|flow|nonce|state|code)[a-z0-9_.-]*\s*=\s*)("[^"]*"|'[^']*'|[^\s>"']+)"#,
-    )
-});
-/// `?query` or `#fragment` after a path-like character, up to a quote, whitespace or `<`.
-static URL_TAIL: LazyLock<Regex> =
-    LazyLock::new(|| re(r#"([A-Za-z0-9_\-./~%\\])([?#])([^\s"'<>]+)"#));
-/// A fragment right after an opening quote that carries parameters (`"#code=X"`).
-static BARE_FRAGMENT: LazyLock<Regex> = LazyLock::new(|| re(r##"(["'])#([^\s"'<>]*=[^\s"'<>]*)"##));
-static JS_SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r#"(?i)(["']?)(\b(?:[a-z0-9_]*(?:ctx|ft|token|canary|sessionid|correlationid|username|requestid|nonce|state|hint|assertion|email)|data|display|code))(["']?)(\s*:\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"#,
-    )
-});
-static JWT: LazyLock<Regex> =
-    LazyLock::new(|| re(r"eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"));
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)[A-Za-z0-9._%+-]+(?:@|%40|&#0*64;|&#x0*40;)[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 });
 static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b[sp]\d{6,7}\b"));
+static JWT: LazyLock<Regex> =
+    LazyLock::new(|| re(r"eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"));
+/// `?query` / `#fragment` of a URL or path in visible text.
+static TEXT_URL_TAIL: LazyLock<Regex> =
+    LazyLock::new(|| re(r#"(?i)((?:\b[a-z][a-z0-9+.-]*:)?/[^\s?#"'<>]*)[?#][^\s"'<>]*"#));
+/// Long opaque runs (tokens, base64) in visible text.
+static OPAQUE_RUN: LazyLock<Regex> = LazyLock::new(|| re(r"[A-Za-z0-9+/=_-]{32,}"));
+/// Visible text that looks like JSON or escaped code is shown only as its length.
+static CODE_LIKE: LazyLock<Regex> = LazyLock::new(|| re(r#""\s*:|\\"|\{\s*""#));
+static FUNCTION: LazyLock<Regex> = LazyLock::new(|| re(r"function\s+([A-Za-z_]\w*)"));
 
-/// Entities that end a URL inside an attribute value.
-const URL_END: [&str; 4] = ["&quot;", "&#34;", "&#39;", "&apos;"];
+/// E-mail addresses (also percent/entity encoded) and student/staff numbers.
+fn scrub(text: &str) -> String {
+    let out = EMAIL.replace_all(text, "[redacted]");
+    ACCOUNT.replace_all(&out, "[redacted]").into_owned()
+}
 
-fn redact_attr(c: &Captures<'_>) -> String {
-    let value = c[2].trim_matches(|ch| ch == '"' || ch == '\'');
-    if KEEP_VALUES.contains(&value) {
-        c[0].to_owned()
+fn chars(text: &str) -> String {
+    format!("<{} chars>", text.chars().count())
+}
+
+/// A plain identifier-like value (id, name, type, class token, ...), or its length.
+fn token(value: &str) -> String {
+    let plain = (1..=100).contains(&value.len())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-.:[]$/+".contains(c));
+    if plain { scrub(value) } else { chars(value) }
+}
+
+/// scheme://host/path for absolute http(s) URLs, the path for relative ones, `scheme:` otherwise.
+fn url_path(raw: &str) -> String {
+    let raw = raw.trim();
+    let reduced = match Url::parse(raw) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => safe_url(&u),
+        Ok(u) => return format!("{}:", u.scheme()),
+        Err(_) => match raw.split(['?', '#']).next().unwrap_or_default() {
+            // `#...` / `?...` alone: show only which one
+            "" => return raw.chars().take(1).collect(),
+            path => path.to_owned(),
+        },
+    };
+    let path = reduced.split(';').next().unwrap_or_default();
+    let plain = path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_-.~/%:+@!$&'()*,=".contains(c));
+    if plain { scrub(path) } else { chars(path) }
+}
+
+/// Visible text: whitespace collapsed, identifiers and URL tails removed, at most [`MAX_TEXT`].
+fn visible_text(raw: &str) -> Option<String> {
+    let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return None;
+    }
+    if CODE_LIKE.is_match(&text) {
+        return Some(format!("[text {}]", chars(&text)));
+    }
+    let text = scrub(&text);
+    let text = JWT.replace_all(&text, "[redacted]");
+    let text = TEXT_URL_TAIL.replace_all(&text, "$1?[redacted]");
+    let text = OPAQUE_RUN.replace_all(&text, "[redacted]");
+    Some(if text.chars().count() > MAX_TEXT {
+        let cut: String = text.chars().take(MAX_TEXT).collect();
+        format!("{cut}…")
     } else {
-        format!("{}\"[redacted]\"", &c[1])
-    }
+        text.into_owned()
+    })
 }
 
-fn redact_url_tail(c: &Captures<'_>) -> String {
-    let tail = &c[3];
-    let mut cut = URL_END
-        .iter()
-        .filter_map(|e| tail.find(e))
-        .min()
-        .unwrap_or(tail.len());
-    // a JSON-escaped closing quote (`\"`) keeps its backslash
-    if cut == tail.len() && tail.ends_with('\\') {
-        cut -= 1;
-    }
-    if cut == 0 {
-        return c[0].to_owned();
-    }
-    format!("{}{}[redacted]{}", &c[1], &c[2], &tail[cut..])
-}
-
-/// Remove secrets and personal identifiers from an HTML page.
-pub fn redact(html: &str) -> String {
-    let out = VALUE_ATTR.replace_all(html, |c: &Captures<'_>| redact_attr(c));
-    let out = TEXTAREA.replace_all(&out, "$1[redacted]$2");
-    let out = META.replace_all(&out, |c: &Captures<'_>| {
-        if META_NAME.is_match(&c[0]) {
-            META_CONTENT
-                .replace_all(&c[0], "${1}\"[redacted]\"")
-                .into_owned()
+fn element_line(el: &ElementRef<'_>) -> String {
+    let e = el.value();
+    let mut line = e.name().to_owned();
+    if let Some(id) = e.attr("id") {
+        let id = token(id);
+        if id.starts_with('<') {
+            line.push_str(&format!(" id={id}"));
         } else {
-            c[0].to_owned()
+            line.push_str(&format!("#{id}"));
         }
-    });
-    let out = DATA_ATTR.replace_all(&out, "${1}\"[redacted]\"");
-    let out = URL_TAIL.replace_all(&out, |c: &Captures<'_>| redact_url_tail(c));
-    let out = BARE_FRAGMENT.replace_all(&out, "$1#[redacted]");
-    let out = JS_SECRET.replace_all(&out, "$1$2$3$4\"[redacted]\"");
-    let out = JWT.replace_all(&out, "[jwt]");
-    let out = EMAIL.replace_all(&out, "[email]");
-    ACCOUNT.replace_all(&out, "[account]").into_owned()
+    }
+    for class in e.classes() {
+        let class = token(class);
+        if !class.starts_with('<') {
+            line.push_str(&format!(".{class}"));
+        }
+    }
+    for name in PLAIN_ATTRS {
+        if let Some(v) = e.attr(name) {
+            line.push_str(&format!(" {name}={}", token(v)));
+        }
+    }
+    for name in URL_ATTRS {
+        if let Some(v) = e.attr(name) {
+            line.push_str(&format!(" {name}={}", url_path(v)));
+        }
+    }
+    if FORM_FIELDS.contains(&e.name()) {
+        if let Some(v) = e.attr("value") {
+            line.push_str(&format!(" value={}", chars(v)));
+        }
+        let text: String = el.text().collect();
+        if !text.trim().is_empty() && e.name() != "select" {
+            line.push_str(&format!(" text={}", chars(&text)));
+        }
+    }
+    line
 }
 
-/// A redacted copy of a page, carried by `AuthError::SiteChanged` until the session layer
-/// writes it to the debug dir (`saved_to`).
+/// Size, and for scripts the `$Config` page id and key names and the defined function names.
+fn opaque_lines(el: &ElementRef<'_>) -> Vec<String> {
+    let name = el.value().name();
+    let content: String = el.text().collect();
+    let mut lines = vec![format!("[{name} {} bytes]", content.len())];
+    if name != "script" {
+        return lines;
+    }
+    if let Some(start) = content.find("$Config=") {
+        let config = serde_json::Deserializer::from_str(&content[start + "$Config=".len()..])
+            .into_iter::<serde_json::Value>()
+            .next()
+            .and_then(Result::ok);
+        if let Some(serde_json::Value::Object(map)) = config {
+            let pgid = match map.get("pgid") {
+                Some(serde_json::Value::String(p)) => token(p),
+                Some(_) => "<not a string>".to_owned(),
+                None => "<none>".to_owned(),
+            };
+            let mut keys: Vec<String> = map
+                .keys()
+                .map(|k| token(k))
+                .filter(|k| !k.starts_with('<'))
+                .collect();
+            keys.sort();
+            lines.push(format!("$Config pgid={pgid} keys=[{}]", keys.join(", ")));
+        }
+    }
+    let mut functions: Vec<&str> = Vec::new();
+    for c in FUNCTION.captures_iter(&content) {
+        let f = c.get(1).map_or("", |m| m.as_str());
+        if !functions.contains(&f) && functions.len() < 50 {
+            functions.push(f);
+        }
+    }
+    if !functions.is_empty() {
+        lines.push(format!("functions=[{}]", functions.join(", ")));
+    }
+    lines
+}
+
+/// A plain-text outline of an HTML page that carries no secrets (see the module docs).
+pub fn redact(html: &str) -> String {
+    let doc = Html::parse_document(html);
+    let mut out = format!("[page {} bytes]\n", html.len());
+    // (node, depth, show text); an explicit stack, so deeply nested pages cannot overflow
+    let mut stack = vec![(doc.tree.root(), 0usize, true)];
+    while let Some((node, depth, show_text)) = stack.pop() {
+        if out.len() > MAX_OUTLINE {
+            out.push_str("[outline truncated]\n");
+            break;
+        }
+        let indent = "  ".repeat(depth);
+        let mut children = true;
+        let mut child_text = show_text;
+        match node.value() {
+            Node::Element(_) => {
+                let Some(el) = ElementRef::wrap(node) else {
+                    continue;
+                };
+                out.push_str(&format!("{indent}{}\n", element_line(&el)));
+                let name = el.value().name();
+                if OPAQUE.contains(&name) {
+                    for line in opaque_lines(&el) {
+                        out.push_str(&format!("{indent}  {line}\n"));
+                    }
+                    children = false;
+                } else if FORM_FIELDS.contains(&name) {
+                    child_text = false;
+                }
+            }
+            Node::Text(t) if show_text => {
+                if let Some(text) = visible_text(t) {
+                    out.push_str(&format!("{indent}| {text}\n"));
+                }
+                continue;
+            }
+            Node::Document | Node::Fragment => {}
+            // comments, doctype, processing instructions, hidden text
+            _ => continue,
+        }
+        if children {
+            let depth = if matches!(node.value(), Node::Element(_)) {
+                depth + 1
+            } else {
+                depth
+            };
+            for child in node.children().rev() {
+                stack.push((child, depth, child_text));
+            }
+        }
+    }
+    out
+}
+
+/// A structural outline of a page (see [`redact`]), carried by `AuthError::SiteChanged` until
+/// the session layer writes it to the debug dir (`saved_to`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct PageDump {
     /// scheme://host/path only.
     pub url: String,
     pub status: u16,
-    /// Already redacted.
+    /// The outline from [`redact`], not the page itself.
     pub html: String,
     pub saved_to: Option<PathBuf>,
     /// Why saving failed (io error kind), if it did.
@@ -136,7 +263,7 @@ impl PageDump {
     }
 }
 
-/// Never prints the page itself.
+/// Never prints the outline itself.
 impl std::fmt::Debug for PageDump {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PageDump")
@@ -154,56 +281,166 @@ mod tests {
     use super::*;
 
     const NUMBER: &str = include_str!("../tests/fixtures/adfs_mfa_number.html");
+    const CODE_ERROR: &str = include_str!("../tests/fixtures/adfs_mfa_code_error.html");
 
-    #[test]
-    fn removes_form_values_but_keeps_structure() {
-        let html = r#"<form id="loginForm" action="/adfs/ls/?SAMLRequest=SECRETQ&client-request-id=1">
-            <input id="context" type="hidden" name="Context" value="SECRET-CTX>1" />
-            <input type="hidden" name="AuthMethod" value="AzureMfaAuthentication" />
-            <input type="hidden" name="complete" id="complete" value="False" />
-            <input name='wresult' value='<t:RSTR>SECRET</t:RSTR>'>
-            <input name=SAMLResponse value=SECRETB64>
-            <textarea name="x">SECRET-TEXT</textarea></form>"#;
-        let out = redact(html);
-        assert!(!out.contains("SECRET"), "{out}");
-        assert!(out.contains(r#"value="AzureMfaAuthentication""#), "{out}");
-        assert!(out.contains(r#"id="complete" value="False""#), "{out}");
-        assert!(out.contains(r#"action="/adfs/ls/?[redacted]""#), "{out}");
-        assert!(
-            out.contains(r#"name="Context" value="[redacted]""#),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn removes_tokens_urls_and_identifiers() {
-        let html = r#"<script>$Config={"pgid":"ConvergedTFA","sCtx":"SECRET1","sFT":"SECRET2","canary":"SECRET3","apiCanary":"SECRET4","sPOST_Username":"s1234567@student.windesheim.nl","arrUserProofs":[{"authMethodId":"PhoneAppOTP","data":"SECRET5","display":"+XX SECRET6"}]};</script>
-            <a href="https://login.example/x?code=SECRET7">x</a> eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.SECRETSIG
-            Welkom S1234567 en p7654321@windesheim.nl"#;
-        let out = redact(html);
-        for secret in [
+    fn no_secrets(out: &str) {
+        for s in [
             "SECRET",
             "s1234567",
             "S1234567",
             "p7654321",
-            "windesheim.nl",
+            "student.windesheim.nl",
+            "@windesheim",
         ] {
-            assert!(!out.contains(secret), "{secret} left in {out}");
+            assert!(!out.contains(s), "{s} left in:\n{out}");
         }
-        assert!(out.contains(r#""pgid":"ConvergedTFA""#), "{out}");
-        assert!(out.contains(r#""authMethodId":"PhoneAppOTP""#), "{out}");
-        assert!(out.contains("https://login.example/x?[redacted]"), "{out}");
-        assert!(out.contains("[jwt]") && out.contains("[account]"), "{out}");
+    }
+
+    /// The line of the outline that contains all of `parts`.
+    fn line_with<'a>(out: &'a str, parts: &[&str]) -> &'a str {
+        out.lines()
+            .find(|l| parts.iter().all(|p| l.contains(p)))
+            .unwrap_or_else(|| panic!("no line with {parts:?} in:\n{out}"))
     }
 
     #[test]
-    fn real_number_page_keeps_its_ids() {
+    fn form_values_and_sso_payloads_never_survive() {
+        let out = redact(
+            r#"<form id="loginForm" action="/adfs/ls/?SAMLRequest=SECRETQ&client-request-id=1" method="post">
+            <input id="context" type="hidden" name="Context" value="SECRET-CTX>1" />
+            <input type="hidden" name="AuthMethod" value="AzureMfaAuthentication" />
+            <input name='wresult' value='<t:RSTR>SECRET</t:RSTR>'>
+            <input name=SAMLResponse value=SECRETB64>
+            <textarea name="x">SECRET-TEXT</textarea>
+            <select name="s"><option value="SECRET7">SECRET-OPT</option></select>
+            <button name="b" value="SECRET6">SECRET-BTN</button></form>"#,
+        );
+        no_secrets(&out);
+        line_with(&out, &["form#loginForm", "method=post", "action=/adfs/ls/"]);
+        line_with(&out, &["input#context", "name=Context", "value=<12 chars>"]);
+        line_with(&out, &["name=AuthMethod", "value=<22 chars>"]);
+        line_with(&out, &["name=SAMLResponse", "value=<9 chars>"]);
+    }
+
+    #[test]
+    fn reviewer_leaks_never_survive() {
+        let out = redact(
+            r##"<html><head>
+            <meta name="csrf-token" content="SECRET-META"><meta content='SECRET-NONCE' property="og:nonce">
+            <meta http-equiv="refresh" content="0;url=https://h.example/p?sessionid=SECRETR">
+            </head><body>
+            <div data-config="{&quot;sFT&quot;:&quot;SECRETA&quot;,&quot;canary&quot;:&quot;SECRETB&quot;}"
+                 class="{&quot;sCtx&quot;:&quot;SECRETZ&quot;} ok" id="{&quot;x&quot;:&quot;SECRETY&quot;}"></div>
+            <div data-username="SECRETD" data-login-hint="SECRETE" data-sessionid="SECRETF"
+                 data-correlation-id="SECRETG" data-user="SECRETH" data-id="SECRETI"></div>
+            <a href="/cb?code=SECRETJ&state=SECRETK#frag-SECRETL">go</a>
+            <a href="cb/next?code=SECRETM">rel</a>
+            <a href="https://login.example/x/;jsessionid=SECRETN?code=SECRETO">abs</a>
+            <a href="https:\/\/h.example\/p?code=SECRETP">esc</a>
+            <a href="/q?z=SECRETQ&quot;">t</a>
+            <a href="#code=SECRETS">frag</a>
+            <a href="javascript:go('SECRETT')">js</a>
+            <a href="mailto:p7654321@windesheim.nl">mail</a>
+            <img src="/img.png?sig=SECRETU">
+            <script>var c = "{\"sFT\":\"SECRETC\"}"; var u='https:\/\/h.example\/p?x=SECRETV';
+                window.location = "/x#access_token=SECRETW";</script>
+            <script>$Config={"pgid":"ConvergedTFA","sCtx":"SECRET1","sFT":"SECRET2","canary":"SECRET3","apiCanary":"SECRET4","sPOST_Username":"s1234567@student.windesheim.nl","arrUserProofs":[{"authMethodId":"PhoneAppOTP","data":"SECRET5","display":"+XX SECRET6"}]};</script>
+            <style>.x{background:url(/a?SECRETX)}</style>
+            <noscript><img src="/n?SECRETNS"></noscript>
+            <!-- SECRET-COMMENT s1234567 -->
+            <p>Welkom S1234567 en p7654321@windesheim.nl of p7654321%40windesheim.nl of p7654321&#64;windesheim.nl</p>
+            <p>Ga naar https://h.example/r?ticket=SECRETTXT of /local?code=SECRETLOC</p>
+            <p>{"sFT":"SECRETJSON"}</p>
+            <p>token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.SECRETSIG</p>
+            </body></html>"##,
+        );
+        no_secrets(&out);
+        assert!(!out.contains("windesheim.nl"), "{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.ends_with("a href=/cb"))
+            .unwrap();
+        assert_eq!(lines[at + 1].trim(), "| go");
+        line_with(&out, &["a href=#"]);
+        line_with(&out, &["href=cb/next"]);
+        line_with(&out, &["href=https://login.example/x/"]);
+        line_with(&out, &["href=javascript:"]);
+        line_with(&out, &["href=mailto:"]);
+        line_with(&out, &["meta", "name=csrf-token"]);
+        line_with(&out, &["[script ", " bytes]"]);
+        line_with(&out, &["$Config", "pgid=ConvergedTFA"]);
+        line_with(&out, &["[style ", " bytes]"]);
+        line_with(&out, &["| Welkom [redacted] en [redacted]"]);
+        line_with(
+            &out,
+            &["| Ga naar https://h.example/r?[redacted] of /local?[redacted]"],
+        );
+        assert!(!out.contains("<!--"), "{out}");
+    }
+
+    #[test]
+    fn real_number_page_keeps_its_structure() {
         let out = redact(NUMBER);
-        assert!(!out.contains("CTX-REDACTED"));
-        assert!(!out.contains("s1234567"));
-        assert!(!out.contains("SAMLRequest=REQ"));
-        assert!(out.contains(r#"id="validEntropyNumber""#));
-        assert!(out.contains("AzureMfaAuthentication"));
+        no_secrets(&out);
+        assert!(
+            !out.contains("CTX-REDACTED") && !out.contains("REQ"),
+            "{out}"
+        );
+        line_with(&out, &["form#loginForm", "method=post"]);
+        line_with(&out, &["script type=text/javascript"]);
+        line_with(
+            &out,
+            &[
+                "input#context",
+                "type=hidden",
+                "name=Context",
+                "value=<12 chars>",
+            ],
+        );
+        line_with(&out, &["name=UserName", "value=<30 chars>"]);
+        line_with(&out, &["form#options", "action=https://sts.windesheim.nl"]);
+        let lines: Vec<&str> = out.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.contains("p#validEntropyNumber"))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert!(lines[at + 1].trim() == "| 79", "{}", lines[at + 1]);
+        line_with(&out, &["functions=", "DelayPopulate"]);
+    }
+
+    #[test]
+    fn visible_error_text_survives() {
+        let out = redact(CODE_ERROR);
+        let lines: Vec<&str> = out.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.contains("span#errorText"))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert_eq!(lines[at + 1].trim(), "| De verificatiecode is onjuist.");
+    }
+
+    #[test]
+    fn entra_config_shows_pgid_and_key_names_only() {
+        let out = redact(
+            r#"<script>//<![CDATA[
+            $Config={"pgid":"ConvergedSignIn","urlPost":"/common/login?ctx=SECRETU","sCtx":"SECRETC","sFT":"SECRETF","canary":"SECRETK","apiCanary":"SECRETA","oAppCobranding":{"x":"SECRETN"}};
+            //]]></script>"#,
+        );
+        no_secrets(&out);
+        line_with(
+            &out,
+            &[
+                "$Config pgid=ConvergedSignIn keys=[apiCanary, canary, oAppCobranding, pgid, sCtx, sFT, urlPost]",
+            ],
+        );
+    }
+
+    #[test]
+    fn long_text_is_cut() {
+        let out = redact(&format!("<p>{}</p>", "woord ".repeat(100)));
+        let line = line_with(&out, &["| woord"]);
+        assert!(line.trim().chars().count() <= 2 + 201, "{line}");
     }
 
     #[test]
@@ -218,82 +455,16 @@ mod tests {
         let dump = PageDump::capture(&page);
         assert_eq!(dump.url, "https://sts.example/adfs/ls/");
         assert!(!dump.html.contains("SECRET"));
+        assert!(
+            dump.html.contains("name=Context value=<6 chars>"),
+            "{}",
+            dump.html
+        );
         let shown = format!("{dump:?}");
         assert!(
             !shown.contains("Context") && !shown.contains("SECRET"),
             "{shown}"
         );
         assert!(shown.contains("bytes"), "{shown}");
-    }
-
-    fn gone(html: &str, secrets: &[&str], kept: &[&str]) {
-        let out = redact(html);
-        for s in secrets {
-            assert!(!out.contains(s), "{s} left in {out}");
-        }
-        for k in kept {
-            assert!(out.contains(k), "{k} missing from {out}");
-        }
-    }
-
-    #[test]
-    fn urls_in_any_shape_lose_query_and_fragment() {
-        gone(
-            r##"<a href="/cb?code=SECRETA&state=SECRETB#frag-SECRETC">go</a>
-            <meta http-equiv="refresh" content="0;url=https://h.example/p?sessionid=SECRETD">
-            <script>var u='https:\/\/h.example\/p?sessionid=SECRETE&x=SECRETF'; go("/x?t=SECRETG");
-            var f = "https://h.example/a#access_token=SECRETH"; var g="#code=SECRETI";</script>
-            <a href="/q?z=SECRETJ&quot;>t</a> <p>Hello?</p> <a href="#top">top</a>"##,
-            &["SECRET"],
-            &[
-                ">go</a>",
-                "Hello?",
-                r##"href="#top""##,
-                "https://h.example/p?[redacted]",
-                r#"https:\/\/h.example\/p?[redacted]'"#,
-            ],
-        );
-        gone(
-            r#"data-u="/cb?code=SECRETK&quot; x"#,
-            &["SECRETK"],
-            &["&quot; x"],
-        );
-    }
-
-    #[test]
-    fn token_carriers_outside_inputs() {
-        gone(
-            r#"<meta name="csrf-token" content="SECRET1"><meta content='SECRET2' property="og:nonce">
-            <meta name="viewport" content="width=device-width">
-            <div data-flow-token="SECRET3" data-ctx='SECRET4' data-State=SECRET5 data-id="keepme"></div>
-            <form><button name="b" value="SECRET6">Go</button><option value="SECRET7">Een</option></form>"#,
-            &["SECRET"],
-            &[
-                "width=device-width",
-                r#"data-id="keepme""#,
-                ">Go</button>",
-                ">Een</option>",
-            ],
-        );
-    }
-
-    #[test]
-    fn js_objects_with_unquoted_keys_and_single_quotes() {
-        gone(
-            r#"<script>var c={sFT:'SECRET1',canary:'SECRET2', nonce: "SECRET3", state:'SECRET4',
-            "login_hint":"SECRET5", loginHint:'SECRET6', hint:'SECRET7', assertion:'SECRET8',
-            userName:'SECRET9', email:'SECRET0', pgid:'ConvergedTFA'};</script>"#,
-            &["SECRET"],
-            &["pgid:'ConvergedTFA'"],
-        );
-    }
-
-    #[test]
-    fn encoded_email_addresses() {
-        gone(
-            "a s1234567%40student.windesheim.nl b p7654321&#64;windesheim.nl c x&#x40;y.example.com d",
-            &["1234567", "7654321", "windesheim", "example.com"],
-            &["a [email] b", "c [email] d"],
-        );
     }
 }

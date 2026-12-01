@@ -1,4 +1,4 @@
-//! Redacted dumps of unrecognised login pages in `<state_dir>/debug/` (spec §7).
+//! Outlines (secrets left out) of unrecognised login pages in `<state_dir>/debug/` (spec §7).
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,26 +14,36 @@ pub fn debug_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("debug")
 }
 
-/// Write `dump` (already redacted) to `<state_dir>/debug/login-<millis>-<n>.html`, owner-only, and
-/// remove all but the newest [`KEEP_DUMPS`] dumps.
+/// Write `dump` (a structural outline, see [`wh_auth::dump::redact`]) to
+/// `<state_dir>/debug/login-<millis>-<n>.txt`, owner-only, and remove all but the newest
+/// [`KEEP_DUMPS`] dumps.
 pub fn save_dump(state_dir: &Path, dump: &PageDump, detail: &str) -> std::io::Result<PathBuf> {
-    let dir = debug_dir(state_dir);
-    create_private_dir(&dir)?;
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let header = format!(
-        "<!-- windesheim-mcp debug dump, secrets redacted\n     url: {}\n     status: {}\n     detail: {} -->\n",
+    save_dump_at(state_dir, dump, detail, millis)
+}
+
+fn save_dump_at(
+    state_dir: &Path,
+    dump: &PageDump,
+    detail: &str,
+    millis: u128,
+) -> std::io::Result<PathBuf> {
+    let dir = debug_dir(state_dir);
+    create_private_dir(&dir)?;
+    let bytes = format!(
+        "windesheim-mcp debug dump: page outline without values\nurl: {}\nstatus: {}\ndetail: {}\n\n{}",
         dump.url,
         dump.status,
-        detail.replace("--", "- -"),
+        detail.replace('\n', " "),
+        dump.html,
     );
-    let bytes = format!("{header}{}", dump.html);
     // zero-padded, so names sort by age; create_new never overwrites an existing dump
     let mut n = 0u32;
     let path = loop {
-        let path = dir.join(format!("login-{millis:013}-{n:03}.html"));
+        let path = dir.join(format!("login-{millis:013}-{n:03}.txt"));
         match create_private_new(&path, bytes.as_bytes()) {
             Ok(()) => break path,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
@@ -51,7 +61,7 @@ fn prune(dir: &Path) -> std::io::Result<()> {
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("login-") && n.ends_with(".html"))
+                .is_some_and(|n| n.starts_with("login-") && n.ends_with(".txt"))
         })
         .collect();
     dumps.sort();
@@ -105,10 +115,12 @@ mod tests {
         let path = save_dump(dir.path(), &dump("<p>page</p>"), "unrecognised ADFS page").unwrap();
         assert!(path.starts_with(dir.path().join("debug")));
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("<!-- windesheim-mcp debug dump, secrets redacted"));
-        assert!(text.contains("url: https://sts.example/adfs/ls/"));
-        assert!(text.contains("detail: unrecognised ADFS page -->"));
-        assert!(text.ends_with("<p>page</p>"));
+        assert!(text.starts_with("windesheim-mcp debug dump: page outline without values\n"));
+        assert!(text.contains("\nurl: https://sts.example/adfs/ls/\n"));
+        assert!(text.contains("\nstatus: 200\n"));
+        assert!(text.contains("\ndetail: unrecognised ADFS page\n"));
+        assert!(text.ends_with("\n\n<p>page</p>"));
+        assert_eq!(path.extension().unwrap(), "txt");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -177,19 +189,15 @@ mod tests {
     #[test]
     fn colliding_names_are_never_overwritten() {
         let dir = tempfile::tempdir().unwrap();
-        let a = save_dump(dir.path(), &dump("first"), "d").unwrap();
-        // occupy the next suffix of whatever millisecond a call lands in is racy; instead pre-fill
-        // many dumps and check every one survives with its own content
-        let mut all = vec![(a, "first".to_owned())];
-        for i in 0..10 {
-            let body = format!("body{i}");
-            all.push((save_dump(dir.path(), &dump(&body), "d").unwrap(), body));
-        }
-        for (p, body) in &all {
-            assert!(std::fs::read_to_string(p).unwrap().ends_with(body.as_str()));
-        }
-        let unique: std::collections::HashSet<_> = all.iter().map(|(p, _)| p).collect();
-        assert_eq!(unique.len(), all.len());
+        let debug = debug_dir(dir.path());
+        std::fs::create_dir_all(&debug).unwrap();
+        // the name the next save in millisecond 42 would use is already taken
+        let taken = debug.join("login-0000000000042-000.txt");
+        std::fs::write(&taken, "older dump").unwrap();
+        let path = save_dump_at(dir.path(), &dump("newer"), "d", 42).unwrap();
+        assert_eq!(path, debug.join("login-0000000000042-001.txt"));
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "older dump");
+        assert!(std::fs::read_to_string(&path).unwrap().ends_with("newer"));
     }
 
     #[test]
@@ -198,9 +206,9 @@ mod tests {
         let debug = debug_dir(dir.path());
         std::fs::create_dir_all(&debug).unwrap();
         // sorts oldest, so prune tries to remove it, and remove_file fails on a directory
-        std::fs::create_dir(debug.join("login-0000000000000-000.html")).unwrap();
+        std::fs::create_dir(debug.join("login-0000000000000-000.txt")).unwrap();
         for i in 0..KEEP_DUMPS {
-            std::fs::write(debug.join(format!("login-0000000000001-{i:03}.html")), "x").unwrap();
+            std::fs::write(debug.join(format!("login-0000000000001-{i:03}.txt")), "x").unwrap();
         }
         let path = save_dump(dir.path(), &dump("new"), "d").unwrap();
         assert!(path.exists());

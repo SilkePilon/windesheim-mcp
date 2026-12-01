@@ -687,7 +687,12 @@ async fn unknown_page_is_site_changed_with_a_redacted_dump() {
     };
     assert_eq!(detail, "unrecognised ADFS page");
     assert_eq!(d.url, format!("{}/adfs/ls/", server.uri()));
-    assert!(d.html.contains(r#"id="somethingNew""#), "{}", d.html);
+    assert!(d.html.contains("form#somethingNew"), "{}", d.html);
+    assert!(
+        d.html.contains("input name=Context value=<10 chars>"),
+        "{}",
+        d.html
+    );
     assert!(!d.html.contains("SECRET-CTX") && !d.html.contains("s1234567"));
     assert!(d.saved_to.is_none());
 }
