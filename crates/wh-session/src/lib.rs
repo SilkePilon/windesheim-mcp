@@ -14,4 +14,4 @@ pub use manager::{
 };
 pub use paths::{Config, Paths, normalize_account};
 pub use secrets::{KeyringStore, MemoryStore, SESSION_KEY, SecretStore, password_key};
-pub use store::{KeyFile, LockGuard, SessionData, SessionFile};
+pub use store::{KeyFile, LockGuard, LoginLock, SessionData, SessionFile};

@@ -89,6 +89,23 @@ impl SessionFile {
         }
     }
 
+    /// Take the lock if it is free right now (used where we cannot await, such as `Drop`).
+    pub(crate) fn try_lock_now(&self) -> Result<Option<LockGuard>, SessionError> {
+        if let Some(dir) = self.lock_path.parent() {
+            create_private_dir(dir)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&self.lock_path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(LockGuard { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
     /// Exclusive lock across processes; polls every 50 ms until `wait` has passed.
     pub async fn lock(&self, wait: Duration) -> Result<LockGuard, SessionError> {
         if let Some(dir) = self.lock_path.parent() {
@@ -113,6 +130,61 @@ impl SessionFile {
                 }
                 Err(TryLockError::Error(e)) => return Err(e.into()),
             }
+        }
+    }
+}
+
+/// `login.lock` in the state dir: held for the whole interactive login, so only one login (one
+/// 2FA push) runs at a time across processes, while the session lock stays free. Everything
+/// else fails fast with [`SessionError::LoginInProgress`] while it is held.
+pub struct LoginLock {
+    path: PathBuf,
+}
+
+impl LoginLock {
+    pub fn new(dir: &Path) -> Self {
+        Self {
+            path: dir.join("login.lock"),
+        }
+    }
+
+    fn try_lock(&self) -> Result<Option<LockGuard>, SessionError> {
+        if let Some(dir) = self.path.parent() {
+            create_private_dir(dir)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&self.path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(LockGuard { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
+    /// Take the lock for a login. Waits at most `wait` (a [`check`](Self::check) holds it for an
+    /// instant), then `LoginInProgress`.
+    pub async fn acquire(&self, wait: Duration) -> Result<LockGuard, SessionError> {
+        let deadline = Instant::now() + wait;
+        loop {
+            if let Some(guard) = self.try_lock()? {
+                return Ok(guard);
+            }
+            if Instant::now() >= deadline {
+                return Err(SessionError::LoginInProgress);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// `LoginInProgress` while a login holds the lock; otherwise `Ok` (the lock is released
+    /// again at once).
+    pub fn check(&self) -> Result<(), SessionError> {
+        match self.try_lock()? {
+            Some(_guard) => Ok(()),
+            None => Err(SessionError::LoginInProgress),
         }
     }
 }
@@ -322,6 +394,26 @@ mod tests {
         ));
         drop(guard);
         b.lock(Duration::from_millis(120)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn login_lock_is_exclusive_and_checkable() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = LoginLock::new(dir.path());
+        let b = LoginLock::new(dir.path());
+        a.check().unwrap();
+        let guard = a.acquire(Duration::from_millis(50)).await.unwrap();
+        assert!(dir.path().join("login.lock").exists());
+        assert!(matches!(b.check(), Err(SessionError::LoginInProgress)));
+        let started = Instant::now();
+        assert!(matches!(
+            b.acquire(Duration::from_millis(100)).await,
+            Err(SessionError::LoginInProgress)
+        ));
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        drop(guard);
+        b.check().unwrap();
+        b.acquire(Duration::from_millis(50)).await.unwrap();
     }
 
     #[test]

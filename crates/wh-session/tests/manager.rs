@@ -1198,3 +1198,98 @@ async fn status_saves_cookies_when_cancelled() {
         "{cookies}"
     );
 }
+
+/// A login whose 2FA number is never approved.
+async fn mount_unapproved_login(server: &MockServer) {
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/saml/surf/index"))
+        .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ"))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("adfs_login.html", &base)))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("adfs_mfa_number.html", &base)))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn a_running_login_makes_everything_else_fail_fast() {
+    let server = MockServer::start().await;
+    mount_unapproved_login(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager(&server, dir.path());
+    let rec = Rec::default();
+    let opts = AdfsOptions {
+        poll_interval: Duration::from_millis(20),
+        timeout: Duration::from_secs(4),
+        max_code_attempts: 3,
+    };
+    let first = m.login(&rec, &opts);
+    let others = async {
+        for _ in 0..300 {
+            if !rec.0.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(*rec.0.lock().unwrap(), vec!["79".to_string()]);
+        let started = std::time::Instant::now();
+        let second = m.login(&Rec::default(), &opts).await;
+        let status = m.status().await;
+        let ensure = m.ensure(Source::Ans).await;
+        let with = m.with_session(Source::Ans, |_site| async { Ok(()) }).await;
+        let logout = m.logout(false).await;
+        // the session lock itself is free while the login waits for the 2FA
+        let session_lock = wh_session::SessionFile::new(dir.path())
+            .lock(Duration::from_millis(100))
+            .await;
+        let took = started.elapsed();
+        (
+            second.map(|_| ()),
+            status.map(|_| ()),
+            ensure,
+            with.map(|_| ()),
+            logout,
+            session_lock.is_ok(),
+            took,
+        )
+    };
+    let (first, (second, status, ensure, with, logout, session_lock_free, took)) =
+        tokio::join!(first, others);
+    assert!(
+        matches!(
+            first,
+            Err(SessionError::Auth(wh_auth::AuthError::MfaTimeout(_)))
+        ),
+        "{first:?}"
+    );
+    for (what, r) in [
+        ("second login", second),
+        ("status", status),
+        ("ensure", ensure),
+        ("with_session", with),
+        ("logout", logout),
+    ] {
+        assert!(
+            matches!(r, Err(SessionError::LoginInProgress)),
+            "{what}: {r:?}"
+        );
+    }
+    assert!(session_lock_free);
+    // one second of grace for the second login, everything else at once
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    // the second login started no 2FA of its own
+    assert_eq!(*rec.0.lock().unwrap(), vec!["79".to_string()]);
+    // after the login ended, calls work again
+    assert!(!matches!(
+        m.ensure(Source::Ans).await,
+        Err(SessionError::LoginInProgress)
+    ));
+}

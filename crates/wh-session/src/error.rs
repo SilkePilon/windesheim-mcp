@@ -26,6 +26,10 @@ pub enum SessionError {
     #[error("login required: run `windesheim-mcp login` (or call the `login` tool)")]
     LoginRequired,
     #[error(
+        "a login is in progress and waits for 2FA (approve it in Microsoft Authenticator, or call `login_wait`); try again when it is done"
+    )]
+    LoginInProgress,
+    #[error(
         "the site ended the session and a silent re-login did not help; run `windesheim-mcp login` (or call the `login` tool)"
     )]
     SignedOut,

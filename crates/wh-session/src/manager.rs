@@ -14,9 +14,11 @@ use wh_http::{Http, Page, jar_from_json, jar_to_json};
 
 use crate::error::SessionError;
 use crate::secrets::{SESSION_KEY, SecretStore, password_key};
-use crate::store::{KeyFile, LockGuard, SessionData, SessionFile};
+use crate::store::{KeyFile, LockGuard, LoginLock, SessionData, SessionFile};
 
 const LOCK_WAIT: Duration = Duration::from_secs(30);
+/// How long a login waits for `login.lock` (only ever held briefly, unless another login runs).
+const LOGIN_LOCK_WAIT: Duration = Duration::from_secs(1);
 const TOKEN_MARGIN_SECS: u64 = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -171,6 +173,7 @@ pub struct SessionManager<S: SecretStore> {
     secrets: S,
     state_dir: PathBuf,
     file: SessionFile,
+    login_lock: LoginLock,
     key_file: KeyFile,
     /// Set once `key()` had to fall back to the key file.
     key_file_used: AtomicBool,
@@ -224,6 +227,46 @@ impl<S: SecretStore> Drop for Saving<'_, S> {
     }
 }
 
+/// A login's working state. The session lock is not held while it lives; it is taken briefly
+/// for each save. Dropped before `finish`, it saves once more (best effort), so the cookies of
+/// a cancelled login survive.
+struct LoginState<'a, S: SecretStore> {
+    manager: &'a SessionManager<S>,
+    key: [u8; 32],
+    data: SessionData,
+    http: Http,
+    done: bool,
+}
+
+impl<S: SecretStore> LoginState<'_, S> {
+    /// Save cookies and data under the session lock.
+    async fn save(&mut self) -> Result<(), SessionError> {
+        let _guard = self.manager.file.lock(LOCK_WAIT).await?;
+        self.write()
+    }
+
+    fn write(&mut self) -> Result<(), SessionError> {
+        self.data.cookies = jar_to_json(self.http.cookies())?;
+        self.manager.file.save(&self.key, &self.data)
+    }
+}
+
+impl<S: SecretStore> Drop for LoginState<'_, S> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let saved = match self.manager.file.try_lock_now() {
+            Ok(Some(_guard)) => self.write(),
+            Ok(None) => Err(SessionError::LockTimeout(String::from("session.lock"))),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = saved {
+            eprintln!("windesheim-mcp: warning: could not save the session: {e}");
+        }
+    }
+}
+
 fn login_required(e: AuthError) -> SessionError {
     match e {
         AuthError::LoginRequired => SessionError::LoginRequired,
@@ -253,6 +296,7 @@ impl<S: SecretStore> SessionManager<S> {
             secrets,
             state_dir: state_dir.to_path_buf(),
             file: SessionFile::new(state_dir),
+            login_lock: LoginLock::new(state_dir),
             key_file: KeyFile::new(state_dir),
             key_file_used: AtomicBool::new(false),
             ep,
@@ -317,7 +361,9 @@ impl<S: SecretStore> SessionManager<S> {
         self.key_file.load_or_create()
     }
 
+    /// Lock and load the session; fails fast while an interactive login runs.
     async fn open(&self) -> Result<Open, SessionError> {
+        self.login_lock.check()?;
         let guard = self.file.lock(LOCK_WAIT).await?;
         let key = self.key()?;
         let data = self.file.load(&key)?;
@@ -350,18 +396,24 @@ impl<S: SecretStore> SessionManager<S> {
 
     /// Full login with 2FA: Ans first (sets up the ADFS session), then Brightspace silently and
     /// mijn.windesheim on that session (Entra's own 2FA, if it ever asks, goes to `handler`).
+    ///
+    /// Holds `login.lock` throughout, so a second login fails fast with `LoginInProgress` (no
+    /// second push). The session lock is only taken to load the session and to save results.
     pub async fn login<H: MfaHandler>(
         &self,
         handler: &H,
         opts: &AdfsOptions,
     ) -> Result<Vec<SourceStatus>, SessionError> {
-        // a corrupt or undecryptable session file must not block re-authentication
-        let mut open = match self.open().await {
-            Err(SessionError::Corrupt) => {
-                let guard = self.file.lock(LOCK_WAIT).await?;
-                Self::open_with(guard, self.key()?, SessionData::default())?
-            }
-            other => other?,
+        let _login = self.login_lock.acquire(LOGIN_LOCK_WAIT).await?;
+        let key = self.key()?;
+        let data = self.load_for_login(&key).await?;
+        let http = Http::new(jar_from_json(&data.cookies)?)?;
+        let mut open = LoginState {
+            manager: self,
+            key,
+            data,
+            http,
+            done: false,
         };
         let creds = self.credentials()?;
         let mode = Mode::Interactive {
@@ -376,7 +428,7 @@ impl<S: SecretStore> SessionManager<S> {
             open.data.logged_in_at = Some(now());
         }
         // save even on failure: a half-finished ADFS session is still useful for a retry
-        self.persist(&mut open)?;
+        open.save().await?;
         ans?;
 
         let silent = Mode::<NoInteraction>::Silent;
@@ -394,7 +446,8 @@ impl<S: SecretStore> SessionManager<S> {
             }
             Err(e) => SourceState::from_auth(&Err(e)),
         };
-        self.persist(&mut open)?;
+        open.save().await?;
+        open.done = true;
         Ok(vec![
             SourceStatus {
                 source: Source::Ans,
@@ -409,6 +462,16 @@ impl<S: SecretStore> SessionManager<S> {
                 state: mijn_state,
             },
         ])
+    }
+
+    /// Load the session for a login under the session lock, released right away. A corrupt or
+    /// undecryptable file must not block re-authentication: start from an empty session.
+    async fn load_for_login(&self, key: &[u8; 32]) -> Result<SessionData, SessionError> {
+        let _guard = self.file.lock(LOCK_WAIT).await?;
+        match self.file.load(key) {
+            Err(SessionError::Corrupt) => Ok(SessionData::default()),
+            other => other,
+        }
     }
 
     /// Run `f` against `source` while holding the session lock (spec §10, phase 2): make sure the
@@ -695,6 +758,8 @@ impl<S: SecretStore> SessionManager<S> {
 
     /// Remove the session file under the session lock, so a concurrent login cannot resurrect it.
     pub async fn logout(&self, forget_password: bool) -> Result<(), SessionError> {
+        // a running login would write the session again when it finishes
+        self.login_lock.check()?;
         let _guard = self.file.lock(LOCK_WAIT).await?;
         self.file.remove()?;
         if forget_password {
