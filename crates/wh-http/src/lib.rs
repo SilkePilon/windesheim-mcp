@@ -1,5 +1,7 @@
 //! HTTP client and HTML form helpers shared by all windesheim-mcp crates.
 
+pub mod client;
 pub mod forms;
 
+pub use client::{CookieJar, Http, HttpError, Page, USER_AGENT, jar_from_json, jar_to_json};
 pub use forms::{AUTOPOST_FIELDS, Form, find_autopost, parse_forms, text_of};

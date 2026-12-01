@@ -1,0 +1,133 @@
+//! One reqwest client per session, sharing a cookie jar that can be saved and restored.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use cookie_store::CookieStore;
+use reqwest::header::{ACCEPT_LANGUAGE, HeaderMap, HeaderValue};
+use reqwest_cookie_store::CookieStoreMutex;
+use url::Url;
+
+use crate::forms::{Form, find_autopost};
+
+pub const USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
+const MAX_AUTOPOSTS: usize = 10;
+
+pub type CookieJar = Arc<CookieStoreMutex>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum HttpError {
+    #[error("HTTP request failed: {0}")]
+    Request(#[from] reqwest::Error),
+    #[error("invalid URL: {0}")]
+    Url(#[from] url::ParseError),
+    #[error("too many automatic form posts in a row (login loop?)")]
+    TooManyAutoposts,
+    #[error("cookie store: {0}")]
+    Cookies(String),
+}
+
+/// A fetched page: final URL after redirects, status and body text.
+#[derive(Debug, Clone)]
+pub struct Page {
+    pub url: Url,
+    pub status: u16,
+    pub body: String,
+}
+
+#[derive(Clone)]
+pub struct Http {
+    client: reqwest::Client,
+    cookies: CookieJar,
+}
+
+impl Http {
+    pub fn new(cookies: CookieJar) -> Result<Self, HttpError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            ACCEPT_LANGUAGE,
+            HeaderValue::from_static("nl-NL,nl;q=0.9,en;q=0.8"),
+        );
+        let client = reqwest::Client::builder()
+            .cookie_provider(cookies.clone())
+            .user_agent(USER_AGENT)
+            .default_headers(headers)
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::limited(20))
+            .build()?;
+        Ok(Self { client, cookies })
+    }
+
+    pub fn with_empty_jar() -> Result<Self, HttpError> {
+        Self::new(Arc::new(CookieStoreMutex::new(CookieStore::default())))
+    }
+
+    pub fn cookies(&self) -> &CookieJar {
+        &self.cookies
+    }
+
+    pub fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
+    pub async fn get(&self, url: &Url) -> Result<Page, HttpError> {
+        Self::page(self.client.get(url.clone()).send().await?).await
+    }
+
+    pub async fn post_form(
+        &self,
+        url: &Url,
+        fields: &[(String, String)],
+    ) -> Result<Page, HttpError> {
+        Self::page(self.client.post(url.clone()).form(fields).send().await?).await
+    }
+
+    /// Submit `form` as found on the page at `page_url`.
+    pub async fn submit(&self, page_url: &Url, form: &Form) -> Result<Page, HttpError> {
+        let mut target = form.target(page_url)?;
+        if form.method == "get" {
+            target.query_pairs_mut().extend_pairs(form.fields.iter());
+            self.get(&target).await
+        } else {
+            self.post_form(&target, &form.fields).await
+        }
+    }
+
+    /// Keep submitting SSO auto-post forms (SAML / WS-Fed) until a page without one is reached.
+    pub async fn follow_autoposts(&self, mut page: Page) -> Result<Page, HttpError> {
+        for _ in 0..MAX_AUTOPOSTS {
+            match find_autopost(&page.body) {
+                Some(form) => page = self.submit(&page.url, &form).await?,
+                None => return Ok(page),
+            }
+        }
+        Err(HttpError::TooManyAutoposts)
+    }
+
+    async fn page(resp: reqwest::Response) -> Result<Page, HttpError> {
+        let url = resp.url().clone();
+        let status = resp.status().as_u16();
+        let body = resp.text().await?;
+        Ok(Page { url, status, body })
+    }
+}
+
+/// Serialise all cookies, including session cookies (ADFS only uses those).
+pub fn jar_to_json(jar: &CookieJar) -> Result<String, HttpError> {
+    let store = jar.lock().map_err(|e| HttpError::Cookies(e.to_string()))?;
+    let mut buf = Vec::new();
+    cookie_store::serde::json::save_incl_expired_and_nonpersistent(&store, &mut buf)
+        .map_err(|e| HttpError::Cookies(e.to_string()))?;
+    String::from_utf8(buf).map_err(|e| HttpError::Cookies(e.to_string()))
+}
+
+pub fn jar_from_json(json: &str) -> Result<CookieJar, HttpError> {
+    let store = if json.trim().is_empty() {
+        CookieStore::default()
+    } else {
+        cookie_store::serde::json::load_all(std::io::BufReader::new(json.as_bytes()))
+            .map_err(|e| HttpError::Cookies(e.to_string()))?
+    };
+    Ok(Arc::new(CookieStoreMutex::new(store)))
+}
