@@ -1,0 +1,20 @@
+[package]
+name = "windesheim-mcp"
+description = "Windesheim (Ans, Brightspace, mijn.windesheim.nl) for AI agents via MCP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wh-auth.workspace = true
+wh-session.workspace = true
+tokio.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+rpassword.workspace = true
+notify-rust.workspace = true
+
+[lints]
+workspace = true

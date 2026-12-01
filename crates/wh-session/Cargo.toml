@@ -1,0 +1,29 @@
+[package]
+name = "wh-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+live = []
+
+[dependencies]
+wh-http.workspace = true
+wh-auth.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+keyring.workspace = true
+chacha20poly1305.workspace = true
+rand.workspace = true
+directories.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
