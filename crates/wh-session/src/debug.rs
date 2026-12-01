@@ -40,8 +40,20 @@ fn save_dump_at(
         detail.replace('\n', " "),
         dump.html,
     );
-    // zero-padded, so names sort by age; create_new never overwrites an existing dump
-    let mut n = 0u32;
+    // zero-padded, so names sort by age; create_new never overwrites an existing dump.
+    // Continue after the highest number already used in this millisecond: reusing a number
+    // that prune() removed would make the newest dump sort as the oldest one.
+    let prefix = format!("login-{millis:013}-");
+    let mut n = std::fs::read_dir(&dir)?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter_map(|name| {
+            name.strip_prefix(&prefix)?
+                .strip_suffix(".txt")?
+                .parse::<u32>()
+                .ok()
+        })
+        .max()
+        .map_or(0, |max| max + 1);
     let path = loop {
         let path = dir.join(format!("login-{millis:013}-{n:03}.txt"));
         match create_private_new(&path, bytes.as_bytes()) {
@@ -128,6 +140,21 @@ mod tests {
             assert_eq!(mode(&path), 0o600);
             assert_eq!(mode(&dir.path().join("debug")), 0o700);
         }
+    }
+
+    #[test]
+    fn numbers_continue_after_pruned_dumps_in_the_same_millisecond() {
+        // many dumps in one millisecond: prune removes the lowest numbers, the newest must survive
+        let dir = tempfile::tempdir().unwrap();
+        let mut last = None;
+        for i in 0..KEEP_DUMPS + 5 {
+            last = Some(save_dump_at(dir.path(), &dump(&format!("{i}")), "d", 7).unwrap());
+        }
+        assert!(last.unwrap().exists());
+        assert_eq!(
+            std::fs::read_dir(debug_dir(dir.path())).unwrap().count(),
+            KEEP_DUMPS
+        );
     }
 
     #[test]
