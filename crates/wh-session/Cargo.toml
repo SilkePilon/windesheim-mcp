@@ -22,6 +22,7 @@ rand.workspace = true
 directories.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 wiremock.workspace = true
 tempfile.workspace = true
 
