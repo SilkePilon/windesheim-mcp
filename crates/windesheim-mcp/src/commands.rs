@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::sync::Arc;
 
 use wh_auth::{AdfsOptions, Endpoints};
 use wh_session::{
@@ -40,6 +41,17 @@ pub fn render_sources(sources: &[SourceStatus]) -> String {
 /// The doctor line that says where the session key is kept.
 pub fn key_storage_line(storage: KeyStorage) -> String {
     format!("Key store:  {storage}")
+}
+
+/// The MCP server on stdio. Without a configured account it still starts; its tools then say to
+/// run `setup`. Never print to stdout here: it belongs to the MCP transport.
+pub async fn serve() -> CliResult {
+    let paths = Paths::detect();
+    let store: wh_mcp::DynStore = Arc::new(KeyringStore::default());
+    let manager = Config::load(&paths)?
+        .account()
+        .map(|account| SessionManager::new(store, &paths.state_dir, Endpoints::default(), account));
+    wh_mcp::serve_stdio(manager, wh_mcp::ServerOptions::default()).await
 }
 
 pub async fn setup(account: Option<String>) -> CliResult {

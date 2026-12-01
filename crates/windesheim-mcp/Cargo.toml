@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 wh-auth.workspace = true
 wh-session.workspace = true
+wh-mcp.workspace = true
 tokio.workspace = true
 clap.workspace = true
 serde_json.workspace = true

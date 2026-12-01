@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/wh-http", "crates/wh-auth", "crates/wh-session", "crates/windesheim-mcp"]
+members = [
+    "crates/wh-http",
+    "crates/wh-auth",
+    "crates/wh-session",
+    "crates/wh-mcp",
+    "crates/windesheim-mcp",
+]
 
 [workspace.package]
 version = "2.0.0-alpha.1"
@@ -13,7 +19,8 @@ repository = "https://github.com/SilkePilon/windesheim-mcp"
 wh-http = { path = "crates/wh-http" }
 wh-auth = { path = "crates/wh-auth" }
 wh-session = { path = "crates/wh-session" }
-tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "time"] }
+wh-mcp = { path = "crates/wh-mcp" }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "time", "sync"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "cookies", "form", "json", "query"] }
 reqwest_cookie_store = "0.10"
 cookie_store = "0.22"
@@ -32,6 +39,8 @@ clap = { version = "4.6", features = ["derive"] }
 directories = "6"
 rpassword = "7"
 notify-rust = "4"
+rmcp = { version = "3.12", features = ["server", "macros", "schemars", "elicitation", "transport-io"] }
+schemars = "1.2"
 wiremock = "0.6"
 tempfile = "3"
 

@@ -20,6 +20,8 @@ struct Cli {
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 enum Command {
+    /// Run the MCP server on stdin/stdout (this is what AI clients start)
+    Serve,
     /// Store your student number and password (the password goes to the OS keychain)
     Setup {
         /// Student number (s1234567) or full e-mail address
@@ -79,6 +81,7 @@ fn main() -> ExitCode {
                 use clap::CommandFactory;
                 Cli::command().print_help().map_err(Into::into)
             }
+            Some(Command::Serve) => commands::serve().await,
             Some(Command::Setup { account }) => commands::setup(account).await,
             Some(Command::Login) => commands::login().await,
             Some(Command::Status { json }) => commands::status(json).await,
@@ -116,6 +119,8 @@ mod tests {
 
     #[test]
     fn parses_subcommands() {
+        let cli = Cli::try_parse_from(["windesheim-mcp", "serve"]).unwrap();
+        assert_eq!(cli.command, Some(Command::Serve));
         let cli = Cli::try_parse_from(["windesheim-mcp", "status", "--json"]).unwrap();
         assert_eq!(cli.command, Some(Command::Status { json: true }));
         let cli = Cli::try_parse_from(["windesheim-mcp", "logout", "--forget-password"]).unwrap();

@@ -17,6 +17,21 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, key: &str) -> Result<(), SessionError>;
 }
 
+/// A shared store (e.g. `Arc<dyn SecretStore>` in the MCP server) is a store too.
+impl<T: SecretStore + ?Sized> SecretStore for std::sync::Arc<T> {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, SessionError> {
+        (**self).get(key)
+    }
+
+    fn set(&self, key: &str, value: &[u8]) -> Result<(), SessionError> {
+        (**self).set(key, value)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SessionError> {
+        (**self).delete(key)
+    }
+}
+
 pub struct KeyringStore {
     service: String,
 }
@@ -92,5 +107,19 @@ impl SecretStore for MemoryStore {
             .map_err(|e| SessionError::Keychain(e.to_string()))?
             .remove(key);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_store_delegates() {
+        let store: std::sync::Arc<dyn SecretStore> = std::sync::Arc::new(MemoryStore::default());
+        store.set("k", b"v").unwrap();
+        assert_eq!(store.get("k").unwrap(), Some(b"v".to_vec()));
+        store.delete("k").unwrap();
+        assert_eq!(store.get("k").unwrap(), None);
     }
 }
