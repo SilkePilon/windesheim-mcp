@@ -9,7 +9,8 @@ pub enum AdfsPage {
     /// Choose the second factor (`form#options`).
     MethodChoice(Form),
     /// Number matching: show `number`, poll with `AuthMethod` + `Context` until `#complete` is
-    /// `True` (see [`mfa_complete`]), then submit `form`.
+    /// `True` (see [`mfa_complete`]), then submit the first number page's `form` with the latest
+    /// Context.
     MfaNumber {
         number: String,
         form: Form,

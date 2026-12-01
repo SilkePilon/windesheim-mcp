@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use wh_http::{Http, Page};
+use wh_http::{Form, Http, Page};
 
 use crate::adfs_page::{AdfsPage, classify, mfa_complete};
 use crate::error::AuthError;
@@ -99,6 +99,9 @@ pub async fn complete<H: MfaHandler>(
     let mut announced: Option<String> = None;
     let mut code_attempts = 0;
     let mut polled = false;
+    // The number page's form as the browser keeps it while polling: only its Context follows the
+    // poll responses (the page's script copies `#context`, nothing else).
+    let mut mfa_form: Option<Form> = None;
 
     for _ in 0..MAX_STEPS {
         if Instant::now() >= deadline {
@@ -132,9 +135,17 @@ pub async fn complete<H: MfaHandler>(
             }
             AdfsPage::MfaNumber { number, form } => {
                 last_was_credentials = false;
+                let mut base = from_poll
+                    .then(|| mfa_form.take())
+                    .flatten()
+                    .unwrap_or_else(|| form.clone());
+                if let Some(ctx) = form.get("Context") {
+                    base.set("Context", ctx);
+                }
                 if mfa_complete(&page.body) {
-                    // approved: submit the whole form, as the page's script does
-                    page = http.submit(&page.url, &form).await?;
+                    // Approved: the script calls `loginForm.submit()` on the original form, so
+                    // complete=False and __EVENTTARGET as before, with only the new Context.
+                    page = http.submit(&page.url, &base).await?;
                     continue;
                 }
                 if announced.as_deref() != Some(number.as_str()) {
@@ -147,17 +158,18 @@ pub async fn complete<H: MfaHandler>(
                 let poll = [
                     (
                         "AuthMethod".to_owned(),
-                        form.get("AuthMethod")
+                        base.get("AuthMethod")
                             .unwrap_or("AzureMfaAuthentication")
                             .to_owned(),
                     ),
                     (
                         "Context".to_owned(),
-                        form.get("Context").unwrap_or_default().to_owned(),
+                        base.get("Context").unwrap_or_default().to_owned(),
                     ),
                 ];
                 page = http.post_form(&page.url, &poll).await?;
                 polled = true;
+                mfa_form = Some(base);
             }
             AdfsPage::MfaCode {
                 mut form,

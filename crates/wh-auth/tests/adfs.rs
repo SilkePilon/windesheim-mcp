@@ -395,11 +395,14 @@ async fn mount_number_page_after_choice(server: &MockServer) {
         .await;
 }
 
+/// The poll response once the push is approved: `#complete` is `True` and ADFS hands out a new Context.
 fn number_page_complete(base: &str) -> String {
-    fixture("adfs_mfa_number.html", base).replace(
-        r#"id="complete" value="False""#,
-        r#"id="complete" value="True""#,
-    )
+    fixture("adfs_mfa_number.html", base)
+        .replace(
+            r#"id="complete" value="False""#,
+            r#"id="complete" value="True""#,
+        )
+        .replace(r#"value="CTX-REDACTED""#, r#"value="CTX-NEW""#)
 }
 
 #[tokio::test]
@@ -448,13 +451,14 @@ async fn poll_sends_only_auth_method_and_context() {
 }
 
 #[tokio::test]
-async fn complete_true_submits_the_full_form_once() {
+async fn complete_true_submits_the_original_form_with_the_new_context_once() {
     let server = MockServer::start().await;
     let base = server.uri();
     mount_number_page_after_choice(&server).await;
     Mock::given(method("POST"))
         .and(path("/adfs/ls/"))
-        .and(body_string_contains("complete=True"))
+        .and(body_string_contains("complete=False"))
+        .and(body_string_contains("Context=CTX-NEW"))
         .respond_with(html(fixture("autopost_saml.html", &base)))
         .with_priority(1)
         .mount(&server)
@@ -490,12 +494,20 @@ async fn complete_true_submits_the_full_form_once() {
     .unwrap();
     assert_eq!(page.url.path(), "/surf/consume");
     let bodies = mfa_post_bodies(&server).await;
-    // three polls, then exactly one full-form submit
+    // three polls (never `complete=`), then exactly one full-form submit, like the page's
+    // `loginForm.submit()`: the original form (complete=False) with only the Context replaced
     assert_eq!(bodies.len(), 4, "{bodies:?}");
     let with_complete: Vec<_> = bodies.iter().filter(|b| b.contains("complete=")).collect();
     assert_eq!(with_complete.len(), 1, "{bodies:?}");
-    assert!(with_complete[0].contains("complete=True"));
-    assert!(bodies[3].contains("complete=True"));
+    let submit = &bodies[3];
+    assert!(submit.contains("complete=False"), "{submit}");
+    assert!(submit.contains("Context=CTX-NEW"), "{submit}");
+    assert!(!submit.contains("CTX-REDACTED"), "{submit}");
+    assert!(
+        submit.contains("AuthMethod=AzureMfaAuthentication"),
+        "{submit}"
+    );
+    assert!(submit.contains("__EVENTTARGET="), "{submit}");
     assert_eq!(*rec.numbers.lock().unwrap(), vec!["79".to_string()]);
 }
 
