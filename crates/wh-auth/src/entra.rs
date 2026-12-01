@@ -171,7 +171,7 @@ pub async fn authorize<H: MfaHandler>(
                 _ if matches!(mode, Mode::Silent) => return Err(AuthError::LoginRequired),
                 _ => {
                     return Err(AuthError::SiteChanged {
-                        url: page.url.to_string(),
+                        url: crate::error::safe_url(&page.url),
                         detail: format!("unexpected Microsoft page {pgid}"),
                     });
                 }
@@ -188,12 +188,12 @@ pub async fn authorize<H: MfaHandler>(
             continue;
         }
         return Err(AuthError::SiteChanged {
-            url: page.url.to_string(),
+            url: crate::error::safe_url(&page.url),
             detail: "unrecognised Microsoft login page".into(),
         });
     }
     Err(AuthError::SiteChanged {
-        url: page.url.to_string(),
+        url: crate::error::safe_url(&page.url),
         detail: "Microsoft login did not finish".into(),
     })
 }

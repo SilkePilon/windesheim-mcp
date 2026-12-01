@@ -19,13 +19,20 @@ pub type CookieJar = Arc<CookieStoreMutex>;
 #[derive(Debug, thiserror::Error)]
 pub enum HttpError {
     #[error("HTTP request failed: {0}")]
-    Request(#[from] reqwest::Error),
+    Request(reqwest::Error),
     #[error("invalid URL: {0}")]
     Url(#[from] url::ParseError),
     #[error("too many automatic form posts in a row (login loop?)")]
     TooManyAutoposts,
     #[error("cookie store: {0}")]
     Cookies(String),
+}
+
+impl From<reqwest::Error> for HttpError {
+    /// The URL is stripped: it may carry SAML payloads in its query string.
+    fn from(e: reqwest::Error) -> Self {
+        Self::Request(e.without_url())
+    }
 }
 
 /// A fetched page: final URL after redirects, status and body text.
@@ -130,4 +137,22 @@ pub fn jar_from_json(json: &str) -> Result<CookieJar, HttpError> {
             .map_err(|e| HttpError::Cookies(e.to_string()))?
     };
     Ok(Arc::new(CookieStoreMutex::new(store)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn request_errors_carry_no_url() {
+        let http = Http::new(Arc::new(CookieStoreMutex::default())).unwrap();
+        let url: Url = "http://127.0.0.1:1/x?SAMLRequest=SECRET".parse().unwrap();
+        let err = http.get(&url).await.unwrap_err();
+        assert!(matches!(err, HttpError::Request(_)), "{err:?}");
+        let text = format!("{err} {err:?}");
+        assert!(
+            !text.contains("SAMLRequest") && !text.contains("SECRET"),
+            "{text}"
+        );
+    }
 }

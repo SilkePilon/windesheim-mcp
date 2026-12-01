@@ -13,7 +13,7 @@ pub fn same_site(a: &Url, b: &Url) -> bool {
 
 fn site_changed(page: &Page, detail: &str) -> AuthError {
     AuthError::SiteChanged {
-        url: page.url.to_string(),
+        url: crate::error::safe_url(&page.url),
         detail: detail.into(),
     }
 }
