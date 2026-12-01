@@ -47,8 +47,10 @@ pub fn result(html: &str) -> Result<ResultPage, ParseError> {
             .find(|f| f.label == label)
             .map(|f| f.value.clone())
     };
+    // only the side navigation and the breadcrumb belong to this result
     let assignment_id = main
-        .select(&sel(r#"a[href*="/assignments/"]"#))
+        .select(&sel(r#".side-nav a[href*="/assignments/"]"#))
+        .chain(doc.select(&sel(r#".breadcrumb a[href*="/assignments/"]"#)))
         .find_map(|a| id_after(a.value().attr("href")?, "assignments"));
     let files_path = main
         .select(&sel(r#".side-nav a[href$="/files"]"#))
@@ -73,17 +75,30 @@ pub fn result(html: &str) -> Result<ResultPage, ParseError> {
                 _ => None,
             }
         });
-    let notices = main
+    let notices: Vec<String> = main
         .select(&sel(".blankslate"))
         .map(text)
         .filter(|t| !t.is_empty())
         .collect();
+    let points_text = fact("Punten");
+    let points = points_text.as_deref().and_then(score);
+    if let Some(raw) = &points_text {
+        if points.is_none() && !matches!(raw.as_str(), "" | "-" | "\u{2013}") {
+            return Err(ParseError::new(PAGE, format!("unreadable points: {raw:?}")));
+        }
+        if points.is_some() && questions.is_empty() {
+            return Err(ParseError::new(PAGE, "points but no questions found"));
+        }
+    }
+    if questions.is_empty() && notices.is_empty() && points.is_none() {
+        return Err(ParseError::new(PAGE, "no questions, notice or points"));
+    }
     Ok(ResultPage {
         result_id,
         assignment_id,
         title,
         submitted_at: fact("Ingeleverd op"),
-        points: fact("Punten").as_deref().and_then(score),
+        points,
         facts,
         questions,
         total,
@@ -101,7 +116,9 @@ fn question(link: ElementRef<'_>, section: &str) -> Result<Question, ParseError>
         .find(|e| has_class(*e, "flex-justify-between"))
         .ok_or_else(|| ParseError::new(PAGE, format!("question {code}: no row")))?;
     Ok(Question {
-        title: first(row, ".line-clamp-1").map(text).unwrap_or_default(),
+        title: first(row, ".line-clamp-1")
+            .map(text)
+            .ok_or_else(|| ParseError::new(PAGE, format!("question {code}: no title")))?,
         section: section.to_owned(),
         score: first(row, ".flex-shrink-0")
             .map(text)

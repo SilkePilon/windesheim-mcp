@@ -94,6 +94,15 @@ mod tests {
     }
 
     #[test]
+    fn comma_decimals() {
+        let s = score("6,5 / 10 (65%)").unwrap();
+        assert_eq!((s.achieved.as_str(), s.max.as_str()), ("6,5", "10"));
+        assert_eq!(s.percent.as_deref(), Some("65%"));
+        assert_eq!(s.achieved_f64(), Some(6.5));
+        assert_eq!(s.max_f64(), Some(10.0));
+    }
+
+    #[test]
     fn ids_after_a_segment() {
         assert_eq!(id_after("/results/123", "results"), Some(123));
         assert_eq!(

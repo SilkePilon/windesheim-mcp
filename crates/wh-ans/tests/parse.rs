@@ -360,3 +360,118 @@ fn an_uploads_page_without_a_known_state_is_a_parse_error() {
     let err = parse::uploads(&html).unwrap_err();
     assert!(err.missing.contains("neither"), "{err}");
 }
+
+// ---- fix round 1: parsers fail loudly on changed layouts ----
+
+#[test]
+fn a_feed_template_with_attributes_is_still_read() {
+    let html =
+        fixture("my_results.turbo_stream.html").replace("<template>", "<template data-x=\"1\">");
+    let feed = parse::results_feed(&html).unwrap();
+    assert_eq!(feed.entries.len(), 1);
+    assert!(feed.older.is_some());
+}
+
+#[test]
+fn a_feed_with_result_links_but_no_entry_is_an_error() {
+    // the date heading class changed: the links would silently vanish
+    let html =
+        fixture("my_results.turbo_stream.html").replace("text-body capitalize", "text-body upper");
+    let err = parse::results_feed(&html).unwrap_err();
+    assert_eq!(err.page, "results feed");
+}
+
+#[test]
+fn a_feed_with_a_group_lacking_its_heading_is_an_error() {
+    let html = fixture("my_results.turbo_stream.html");
+    let extra = r#"<div class="d-flex flex-column gap-1"><a href="/results/10000002"><span data-controller="tooltip">a</span><span data-controller="tooltip">b</span></a></div></template>"#;
+    let html = html.replacen("</template>", extra, 1);
+    assert!(parse::results_feed(&html).is_err());
+}
+
+fn broken_result(from: &str, to: &str) -> String {
+    let html = fixture("result.html");
+    assert!(html.contains(from), "fixture lacks {from}");
+    html.replacen(from, to, 1)
+}
+
+#[test]
+fn an_unparseable_points_row_is_an_error() {
+    assert!(parse::result(&broken_result("6.0<span", "zes<span")).is_err());
+}
+
+#[test]
+fn points_without_questions_is_an_error() {
+    assert!(parse::result(&broken_result("data-js-subsets", "data-x")).is_err());
+}
+
+#[test]
+fn a_result_with_nothing_to_show_is_an_error() {
+    let html = fixture("result_no_review.html").replace("blankslate", "emptyish");
+    assert!(parse::result(&html).is_err());
+}
+
+#[test]
+fn a_question_without_title_is_an_error() {
+    assert!(parse::result(&broken_result("class=\"line-clamp-1\"", "class=\"x\"")).is_err());
+}
+
+#[test]
+fn the_assignment_id_comes_from_the_side_navigation() {
+    let html = broken_result(
+        "<main id=\"main-content\" class=\"main-content mdc-layout-grid p-6\">",
+        "<main id=\"main-content\" class=\"main-content mdc-layout-grid p-6\"><a href=\"/universities/1/courses/2/assignments/999\">x</a>",
+    );
+    assert_eq!(parse::result(&html).unwrap().assignment_id, Some(1947974));
+}
+
+fn broken_grading(from: &str, to: &str) -> String {
+    let html = fixture("grading.html");
+    assert!(html.contains(from), "fixture lacks {from}");
+    html.replacen(from, to, 1)
+}
+
+#[test]
+fn a_score_without_levels_is_an_error() {
+    let html = broken_grading("id=\"criteria_submission_20000001\"", "id=\"x_20000001\"")
+        .replace("data-cy=\"none-above-score\"", "data-cy=\"x\"");
+    assert!(parse::grading(&html).is_err());
+}
+
+#[test]
+fn a_score_without_a_selected_level_is_an_error() {
+    assert!(
+        parse::grading(&broken_grading(
+            "score score--selected score--positive",
+            "score score--positive"
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn two_selected_levels_are_an_error() {
+    assert!(
+        parse::grading(&broken_grading(
+            "score score--negative",
+            "score score--selected score--negative"
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn levels_nested_in_a_wrapper_are_found() {
+    let html = broken_grading(
+        "<div id=\"criteria_submission_20000001\" class=\"d-flex flex-column gap-2\">",
+        "<div id=\"criteria_submission_20000001\" class=\"d-flex flex-column gap-2\"><div class=\"wrap\">",
+    );
+    let g = parse::grading(&html).unwrap();
+    assert_eq!(g.levels.len(), 5);
+    assert_eq!(g.levels.iter().filter(|l| l.selected).count(), 1);
+}
+
+#[test]
+fn a_none_of_the_above_level_without_points_is_an_error() {
+    assert!(parse::grading(&broken_grading("<div>0 ptn</div>", "")).is_err());
+}

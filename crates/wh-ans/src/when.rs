@@ -50,7 +50,14 @@ fn local(day: &str, month_name: &str, year: &str, hour: &str, minute: &str) -> O
         hour.parse().ok()?,
         minute.parse().ok()?,
     );
-    (1..=31).contains(&d).then_some(())?;
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    (1..=days).contains(&d).then_some(())?;
     (h < 24 && mi < 60).then_some(())?;
     Some(format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}"))
 }
@@ -67,7 +74,8 @@ pub fn span(text: &str) -> Option<(String, String)> {
     } else {
         local(g(1), g(2), g(3), g(9), g(10))?
     };
-    Some((start, end))
+    // ISO strings of equal shape compare chronologically
+    (end >= start).then_some((start, end))
 }
 
 /// `1 dec, 2026` → `2026-12-01`.
@@ -165,6 +173,12 @@ mod tests {
             Some(("2027-07-01T09:00".into(), "2027-07-05T17:00".into()))
         );
         assert_eq!(span("morgen"), None);
+        assert_eq!(span("31 feb, 2026, 09:00-10:00"), None);
+        assert_eq!(span("29 feb, 2027, 09:00-10:00"), None);
+        assert!(span("29 feb, 2028, 09:00-10:00").is_some());
+        assert_eq!(span("31 apr, 2026, 09:00-10:00"), None);
+        assert_eq!(span("13 nov, 2026, 12:30-10:30"), None);
+        assert_eq!(span("15 dec, 2026, 09:00-30 nov, 2026, 17:00"), None);
         assert_eq!(span("30 foo, 2026, 09:00-10:00"), None);
     }
 
@@ -177,6 +191,18 @@ mod tests {
             Some("2026-11-23T09:00:00+01:00")
         );
         assert_eq!(timer("2026-11-23T09:00:00Z"), None);
+    }
+
+    #[test]
+    fn days_must_exist() {
+        assert_eq!(day("31 feb, 2026"), None);
+        assert_eq!(day("29 feb, 2028").as_deref(), Some("2028-02-29"));
+    }
+
+    #[test]
+    fn local_time_rolls_over_the_year() {
+        let unix = days_from_civil(2026, 12, 31) * 86_400 + 23 * 3600 + 30 * 60;
+        assert_eq!(amsterdam_local(unix), "2027-01-01T00:30");
     }
 
     #[test]

@@ -14,12 +14,22 @@ pub fn results_feed(html: &str) -> Result<ResultsFeed, ParseError> {
     if !html.contains("<turbo-stream") {
         return Err(ParseError::new(PAGE, "not a turbo stream"));
     }
-    // a turbo stream wraps its HTML in <template>: parse the content of each template
-    let inner = html.replace("<template>", "").replace("</template>", "");
-    let doc = Html::parse_fragment(&inner);
+    // the HTML parser reads the content of every <template> (with or without attributes)
+    let doc = Html::parse_fragment(html);
+    let links = doc.select(&sel(r#"a[href^="/results/"]"#)).count();
     let mut entries = Vec::new();
     for group in doc.select(&sel("div.d-flex.flex-column.gap-1")) {
         let Some(heading) = first(group, ".text-body.capitalize") else {
+            if group
+                .select(&sel(r#"a[href^="/results/"]"#))
+                .next()
+                .is_some()
+            {
+                return Err(ParseError::new(
+                    PAGE,
+                    "result links in a group without a date heading",
+                ));
+            }
             continue;
         };
         let date = text(heading);
@@ -48,6 +58,12 @@ pub fn results_feed(html: &str) -> Result<ResultsFeed, ParseError> {
                 assignment: assignment.clone(),
             });
         }
+    }
+    if entries.len() != links {
+        return Err(ParseError::new(
+            PAGE,
+            format!("{links} result links but {} entries parsed", entries.len()),
+        ));
     }
     let older = doc
         .select(&sel("turbo-frame#pagination a[href]"))

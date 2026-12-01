@@ -120,6 +120,18 @@ pub struct Score {
     pub percent: Option<String>,
 }
 
+impl Score {
+    /// `achieved` as a number (accepts a comma decimal: `6,5`).
+    pub fn achieved_f64(&self) -> Option<f64> {
+        self.achieved.replace(',', ".").parse().ok()
+    }
+
+    /// `max` as a number (accepts a comma decimal).
+    pub fn max_f64(&self) -> Option<f64> {
+        self.max.replace(',', ".").parse().ok()
+    }
+}
+
 /// A label and value from a result's summary box (`Ingeleverd op`, `Punten`, `Begonnen op`, …).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Fact {

@@ -55,8 +55,13 @@ pub fn grading(html: &str) -> Result<Grading, ParseError> {
     });
     let mut levels = Vec::new();
     if let Some(criteria) = first(panel, r#"[id^="criteria_submission_"]"#) {
-        for el in criteria.children().filter_map(ElementRef::wrap) {
-            if has_class(el, "score") {
+        for el in criteria.select(&sel(".score")) {
+            let nested = el
+                .ancestors()
+                .filter_map(ElementRef::wrap)
+                .take_while(|a| *a != criteria)
+                .any(|a| has_class(a, "score"));
+            if !nested && el.value().attr("data-cy") != Some("none-above-score") {
                 levels.push(level(el)?);
             }
         }
@@ -69,13 +74,33 @@ pub fn grading(html: &str) -> Result<Grading, ParseError> {
             .filter_map(ElementRef::wrap)
             .map(text)
             .collect();
+        let (Some(name), Some(points)) = (
+            parts.first().filter(|p| !p.is_empty()),
+            parts.get(1).filter(|p| !p.is_empty()),
+        ) else {
+            return Err(ParseError::new(
+                PAGE,
+                "'none of the above' without name or points",
+            ));
+        };
         levels.push(Level {
-            name: parts.first().cloned().unwrap_or_default(),
-            points: parts.get(1).cloned().unwrap_or_default(),
+            name: name.clone(),
+            points: points.clone(),
             description: String::new(),
             selected: has_class(none, "score--selected"),
             comments: comments(none),
         });
+    }
+    if score.is_some() {
+        if levels.is_empty() {
+            return Err(ParseError::new(PAGE, "a score but no rubric levels"));
+        }
+        if !levels.iter().any(|l| l.selected) {
+            return Err(ParseError::new(PAGE, "a score but no selected level"));
+        }
+    }
+    if levels.iter().filter(|l| l.selected).count() > 1 {
+        return Err(ParseError::new(PAGE, "more than one selected level"));
     }
     // comments that belong to no level
     let comments = panel
