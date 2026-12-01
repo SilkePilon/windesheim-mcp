@@ -303,3 +303,60 @@ pub struct UploadsPage {
     /// `<meta name="csrf-token">`, sent as `X-CSRF-Token` with Ans' own XHR requests.
     pub csrf_token: Option<Secret>,
 }
+
+/// An assignment's state for the student.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultState {
+    /// Not submitted: files can still be uploaded and the assignment submitted.
+    Open,
+    /// Submitted (or a result without points): no points shown yet.
+    Submitted,
+    /// A result with points.
+    Graded,
+    /// Ans shows neither an uploads page nor a result (a digital test in Schoolyear, an
+    /// assignment that has not started, …); `landing` says where Ans went.
+    Unavailable,
+}
+
+/// One question of a result, with its grading view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QuestionResult {
+    pub code: String,
+    pub title: String,
+    pub section: String,
+    pub score: Option<Score>,
+    /// The name of the level the teacher chose.
+    pub chosen_level: Option<String>,
+    /// Every level with its description (the rubric).
+    pub levels: Vec<Level>,
+    /// Every teacher comment on this question.
+    pub comments: Vec<String>,
+    pub objectives: Vec<Objective>,
+}
+
+/// A result with everything Ans shows about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ResultDetail {
+    pub result_id: u64,
+    pub submitted_at: Option<String>,
+    pub points: Option<Score>,
+    pub total: Option<Score>,
+    pub facts: Vec<Fact>,
+    pub notices: Vec<String>,
+    pub questions: Vec<QuestionResult>,
+    pub files: Vec<AnsFile>,
+}
+
+/// `ans_result`: an assignment's state, its uploads and its result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AssignmentResult {
+    pub assignment_id: u64,
+    pub title: String,
+    pub state: ResultState,
+    /// The files on the assignment's uploads page.
+    pub uploads: Vec<Upload>,
+    pub result: Option<ResultDetail>,
+    /// For `unavailable`: the path Ans led to.
+    pub landing: Option<String>,
+}

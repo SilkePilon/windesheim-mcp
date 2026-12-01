@@ -74,6 +74,17 @@ pub(crate) fn score(text: &str) -> Option<Score> {
     })
 }
 
+/// The page's `<title>`, without Ans' `Section · ` prefix.
+pub fn title(html: &str) -> Option<String> {
+    let doc = scraper::Html::parse_document(html);
+    let t = text(doc.select(&sel("title")).next()?);
+    let t = t
+        .split_once('·')
+        .map_or(t.as_str(), |(_, rest)| rest)
+        .trim();
+    non_empty(t.to_owned())
+}
+
 /// Whether the element has `class` among its classes.
 pub(crate) fn has_class(el: ElementRef<'_>, class: &str) -> bool {
     el.value().classes().any(|c| c == class)

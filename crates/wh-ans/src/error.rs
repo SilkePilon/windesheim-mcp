@@ -19,3 +19,35 @@ impl ParseError {
         }
     }
 }
+
+/// What Ans answered when the session itself worked (session problems are
+/// [`wh_session::SessionError`]).
+#[derive(Debug, thiserror::Error)]
+pub enum AnsError {
+    /// A page lacked what the parser needs; its outline was saved to `dump` when possible.
+    #[error("the Ans {page} page has changed ({detail}; {url}){}", dump_note(.dump.as_deref()))]
+    SiteChanged {
+        page: &'static str,
+        detail: String,
+        /// Without query or fragment.
+        url: String,
+        dump: Option<std::path::PathBuf>,
+    },
+    #[error("not found on Ans: {0}")]
+    NotFound(String),
+    #[error("Ans answered HTTP {status} for {url}")]
+    Upstream { status: u16, url: String },
+    /// The action is not possible (already submitted, file too large, …); nothing was changed.
+    #[error("{0}")]
+    Refused(String),
+    /// A write request went through, but the page afterwards does not show its effect.
+    #[error("{0}")]
+    Unconfirmed(String),
+    #[error("{0}")]
+    Io(String),
+}
+
+fn dump_note(dump: Option<&std::path::Path>) -> String {
+    dump.map(|p| format!(" (page outline saved to {})", p.display()))
+        .unwrap_or_default()
+}

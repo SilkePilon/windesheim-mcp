@@ -7,12 +7,21 @@ license.workspace = true
 publish = false
 
 [dependencies]
+wh-http.workspace = true
+wh-auth.workspace = true
+wh-session.workspace = true
+url.workspace = true
+tokio.workspace = true
 scraper.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
