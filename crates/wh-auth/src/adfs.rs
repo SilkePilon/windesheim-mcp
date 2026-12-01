@@ -99,6 +99,8 @@ pub async fn complete<H: MfaHandler>(
     let mut announced: Option<String> = None;
     let mut code_attempts = 0;
     let mut polled = false;
+    // Set right after the approved sign-in was submitted; ADFS must not show the number page again.
+    let mut completion_sent = false;
     // The number page's form as the browser keeps it while polling: only its Context follows the
     // poll responses (the page's script copies `#context`, nothing else).
     let mut mfa_form: Option<Form> = None;
@@ -109,6 +111,7 @@ pub async fn complete<H: MfaHandler>(
         }
         let kind = classify(&page.body);
         let from_poll = std::mem::take(&mut polled);
+        let after_completion = std::mem::take(&mut completion_sent);
         if debug {
             debug_line(&kind, &page, from_poll);
         }
@@ -135,6 +138,15 @@ pub async fn complete<H: MfaHandler>(
             }
             AdfsPage::MfaNumber { number, form } => {
                 last_was_credentials = false;
+                if after_completion {
+                    // one completion submit per MFA round; resubmitting would loop without pause
+                    return Err(AuthError::SiteChanged {
+                        url: crate::error::safe_url(&page.url),
+                        detail: "ADFS showed the 2FA number page again after the approved \
+                                 sign-in was submitted"
+                            .into(),
+                    });
+                }
                 let mut base = from_poll
                     .then(|| mfa_form.take())
                     .flatten()
@@ -146,6 +158,7 @@ pub async fn complete<H: MfaHandler>(
                     // Approved: the script calls `loginForm.submit()` on the original form, so
                     // complete=False and __EVENTTARGET as before, with only the new Context.
                     page = http.submit(&page.url, &base).await?;
+                    completion_sent = true;
                     continue;
                 }
                 if announced.as_deref() != Some(number.as_str()) {
@@ -192,8 +205,10 @@ pub async fn complete<H: MfaHandler>(
                 form.set(&field, code.split_whitespace().collect::<String>());
                 page = http.submit(&page.url, &form).await?;
             }
+            // also a poll response that carries `#errorText` (the classifier puts the error before
+            // the number), so a denied push ends the login instead of polling on
             AdfsPage::Error(msg) => {
-                return Err(if last_was_credentials {
+                return Err(if last_was_credentials && !from_poll {
                     AuthError::WrongPassword(msg)
                 } else {
                     AuthError::MfaDenied(msg)

@@ -64,11 +64,12 @@ pub fn classify(html: &str) -> AdfsPage {
         let number = text_of(html, "#validEntropyNumber")
             .or_else(|| text_of(html, "#validationEntropyNumber"))
             .filter(|n| (1..=3).contains(&n.len()) && n.chars().all(|c| c.is_ascii_digit()));
-        if let Some(number) = number {
-            return AdfsPage::MfaNumber { number, form };
-        }
+        // an error message wins over a number still on the page (e.g. a denied push)
         if let Some(msg) = error {
             return AdfsPage::Error(msg);
+        }
+        if let Some(number) = number {
+            return AdfsPage::MfaNumber { number, form };
         }
         if form.has("Password") {
             return AdfsPage::Credentials(form);
@@ -184,6 +185,25 @@ mod tests {
         assert_eq!(number, "79");
         assert_eq!(form.get("Context"), Some("CTX-REDACTED"));
         assert_eq!(form.get("AuthMethod"), Some("AzureMfaAuthentication"));
+    }
+
+    #[test]
+    fn number_page_with_error_text_is_error() {
+        let html = NUMBER.replace(
+            r#"<form method="post" id="loginForm" autocomplete="off">"#,
+            r#"<form method="post" id="loginForm" autocomplete="off"><span id="errorText">Je hebt de aanmelding geweigerd.</span>"#,
+        );
+        assert_ne!(html, NUMBER, "injection point not found");
+        assert_eq!(
+            classify(&html),
+            AdfsPage::Error("Je hebt de aanmelding geweigerd.".into())
+        );
+        // an empty #errorText is no error
+        let empty = NUMBER.replace(
+            r#"<form method="post" id="loginForm" autocomplete="off">"#,
+            r#"<form method="post" id="loginForm" autocomplete="off"><span id="errorText"> </span>"#,
+        );
+        assert!(matches!(classify(&empty), AdfsPage::MfaNumber { .. }));
     }
 
     #[test]

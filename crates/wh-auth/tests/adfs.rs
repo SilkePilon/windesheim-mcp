@@ -552,3 +552,103 @@ async fn changed_number_is_announced_again() {
         vec!["79".to_string(), "12".to_string()]
     );
 }
+
+/// The number page with an ADFS error message in `#errorText` (e.g. the push was denied).
+fn number_page_with_error(base: &str, msg: &str) -> String {
+    let page = fixture("adfs_mfa_number.html", base);
+    let tag = r#"<form method="post" id="loginForm" autocomplete="off">"#;
+    assert!(page.contains(tag));
+    page.replace(tag, &format!(r#"{tag}<span id="errorText">{msg}</span>"#))
+}
+
+#[tokio::test]
+async fn poll_response_with_error_text_is_mfa_denied() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_number_page_after_choice(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context=CTX-REDACTED"))
+        .respond_with(html(number_page_with_error(&base, "Aanmelding geweigerd.")))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    let http = Http::with_empty_jar().unwrap();
+    let (c, o, rec) = (creds(), fast(), Recorder::default());
+    let err = complete(
+        &http,
+        start(&server, &http).await,
+        &Mode::Interactive {
+            creds: &c,
+            handler: &rec,
+            opts: &o,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, AuthError::MfaDenied(ref m) if m == "Aanmelding geweigerd."),
+        "{err:?}"
+    );
+    // denied on the first poll: no further polling
+    assert_eq!(mfa_post_bodies(&server).await.len(), 1);
+}
+
+/// After the approved number page, the completion submit gets `after` back.
+async fn completion_answered_with(after: String) -> (AuthError, Vec<String>) {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_number_page_after_choice(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context=CTX-NEW"))
+        .respond_with(html(after.replace("__BASE__", &base)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context=CTX-REDACTED"))
+        .respond_with(html(number_page_complete(&base)))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let http = Http::with_empty_jar().unwrap();
+    let (c, o, rec) = (creds(), fast(), Recorder::default());
+    let err = complete(
+        &http,
+        start(&server, &http).await,
+        &Mode::Interactive {
+            creds: &c,
+            handler: &rec,
+            opts: &o,
+        },
+    )
+    .await
+    .unwrap_err();
+    (err, mfa_post_bodies(&server).await)
+}
+
+fn assert_single_completion(err: &AuthError, bodies: &[String]) {
+    assert!(
+        matches!(err, AuthError::SiteChanged { detail, .. } if detail.contains("again after")),
+        "{err:?}"
+    );
+    let submits = bodies.iter().filter(|b| b.contains("complete=")).count();
+    assert_eq!(submits, 1, "{bodies:?}");
+}
+
+#[tokio::test]
+async fn completion_answered_with_complete_page_again_is_site_changed() {
+    let (err, bodies) = completion_answered_with(number_page_complete("__BASE__")).await;
+    assert_single_completion(&err, &bodies);
+}
+
+#[tokio::test]
+async fn completion_answered_with_number_page_again_is_site_changed() {
+    let page = fixture("adfs_mfa_number.html", "__BASE__")
+        .replace(r#"value="CTX-REDACTED""#, r#"value="CTX-NEW""#);
+    let (err, bodies) = completion_answered_with(page).await;
+    assert_single_completion(&err, &bodies);
+}
