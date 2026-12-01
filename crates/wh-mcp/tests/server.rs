@@ -695,3 +695,61 @@ async fn login_while_every_source_works_does_not_log_in_again_unless_forced() {
     assert!(started(&server.received_requests().await.unwrap()));
     client.cancel().await.unwrap();
 }
+
+/// A 2026-07-28 client (`server/discover`, no server-to-client requests): the server cannot ask
+/// for the code with a form, so `login` returns `code_required` and `login_code` finishes it.
+#[tokio::test]
+async fn a_2026_07_28_client_gets_code_required_and_uses_login_code() {
+    use rmcp::{ClientLifecycleMode, ClientServiceExt};
+
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_login(&server, "adfs_mfa_sms.html").await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("VerificationCode=123456"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    let wh = WhServer::new(manager(&server, dir.path()), opts());
+    tokio::spawn(async move {
+        let running = wh.serve(server_io).await.unwrap();
+        let _ = running.waiting().await;
+    });
+    // the client could answer forms, but on 2026-07-28 the server must not send it one
+    let handler = CodeClient::default();
+    let client = handler
+        .clone()
+        .serve_with_lifecycle(
+            client_io,
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![rmcp::model::ProtocolVersion::V_2026_07_28],
+            },
+        )
+        .await
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    let result = call(&client, "login", json!({})).await;
+    let out = structured(&result);
+    assert_eq!(out["state"], "code_required", "{out}");
+    assert!(
+        out["message"].as_str().unwrap().contains("login_code"),
+        "{out}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(handler.asked.lock().unwrap().is_empty());
+
+    let result = call(&client, "login_code", json!({ "code": "123456" })).await;
+    let out = structured(&result);
+    assert_eq!(out["state"], "done", "{out}");
+    assert_eq!(out["sources"][0]["state"], "active", "{out}");
+    client.cancel().await.unwrap();
+}
