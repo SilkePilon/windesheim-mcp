@@ -448,8 +448,7 @@ impl<S: SecretStore> SessionManager<S> {
         let _login = self.login_lock.acquire(LOGIN_LOCK_WAIT).await?;
         // before anything is loaded or saved: no password must not touch the session file
         let creds = self.credentials()?;
-        let key = self.key()?;
-        let data = self.load_for_login(&key).await?;
+        let (key, data) = self.load_for_login().await?;
         let http = Http::new(jar_from_json(&data.cookies)?)?;
         let mut open = LoginState {
             manager: self,
@@ -507,14 +506,18 @@ impl<S: SecretStore> SessionManager<S> {
         ])
     }
 
-    /// Load the session for a login under the session lock, released right away. A corrupt or
-    /// undecryptable file must not block re-authentication: start from an empty session.
-    async fn load_for_login(&self, key: &[u8; 32]) -> Result<SessionData, SessionError> {
+    /// The session key and the session for a login, under the session lock (released right
+    /// away). The key is read (or created, on first run) under the lock too, so two processes
+    /// cannot both create one. A corrupt or undecryptable file must not block
+    /// re-authentication: start from an empty session.
+    async fn load_for_login(&self) -> Result<([u8; 32], SessionData), SessionError> {
         let _guard = self.lock_session().await?;
-        match self.file.load(key) {
-            Err(SessionError::Corrupt) => Ok(SessionData::default()),
-            other => other,
-        }
+        let key = self.key()?;
+        let data = match self.file.load(&key) {
+            Err(SessionError::Corrupt) => SessionData::default(),
+            other => other?,
+        };
+        Ok((key, data))
     }
 
     /// Run `f` against `source` while holding the session lock (spec §10, phase 2): make sure the

@@ -1479,3 +1479,59 @@ async fn parallel_calls_in_one_process_queue_instead_of_timing_out() {
     assert!(started.elapsed() >= Duration::from_millis(750));
     assert_eq!(*order.lock().unwrap(), vec![0, 1, 2, 3, 4]);
 }
+
+/// A store that records whether the session key was read while nobody held `session.lock`.
+struct LockProbe {
+    inner: MemoryStore,
+    lock_path: std::path::PathBuf,
+    unlocked_key_reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl SecretStore for LockProbe {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, SessionError> {
+        if key == wh_session::SESSION_KEY {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&self.lock_path)
+                .unwrap();
+            if file.try_lock().is_ok() {
+                self.unlocked_key_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        self.inner.get(key)
+    }
+    fn set(&self, key: &str, value: &[u8]) -> Result<(), SessionError> {
+        self.inner.set(key, value)
+    }
+    fn delete(&self, key: &str) -> Result<(), SessionError> {
+        self.inner.delete(key)
+    }
+}
+
+#[tokio::test]
+async fn the_session_key_is_read_under_the_session_lock() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let inner = MemoryStore::default();
+    inner.set(&password_key(ACCOUNT), b"pw").unwrap();
+    let unlocked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let store = LockProbe {
+        inner,
+        lock_path: dir.path().join("session.lock"),
+        unlocked_key_reads: unlocked.clone(),
+    };
+    let m = SessionManager::new(
+        store,
+        dir.path(),
+        Endpoints::for_base(&server.uri().parse().unwrap()),
+        ACCOUNT.into(),
+    );
+    // first run: no key yet; the site is not mocked, so the logins fail after the key is read
+    let _ = m.login(&Rec::default(), &short_2fa()).await;
+    let _ = m.ensure(Source::Ans).await;
+    let _ = m.status().await;
+    assert_eq!(unlocked.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
