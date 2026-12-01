@@ -172,7 +172,8 @@ impl std::fmt::Display for KeyStorage {
 }
 
 pub struct SessionManager<S: SecretStore> {
-    secrets: S,
+    /// Shared with the blocking pool, where async paths run keychain calls.
+    secrets: Arc<S>,
     state_dir: PathBuf,
     file: SessionFile,
     login_lock: LoginLock,
@@ -205,33 +206,33 @@ struct Open {
 
 /// An open session that is saved when dropped, so cookies and tokens survive a cancelled call
 /// or a panicking closure. Call [`Saving::save`] on the normal path to see the error.
-struct Saving<'a, S: SecretStore> {
+struct Saving<'a, S: SecretStore + 'static> {
     manager: &'a SessionManager<S>,
     open: Open,
     saved: bool,
 }
 
-impl<S: SecretStore> Saving<'_, S> {
+impl<S: SecretStore + 'static> Saving<'_, S> {
     fn save(&mut self) -> Result<(), SessionError> {
         self.saved = true;
         self.manager.persist(&mut self.open)
     }
 }
 
-impl<S: SecretStore> std::ops::Deref for Saving<'_, S> {
+impl<S: SecretStore + 'static> std::ops::Deref for Saving<'_, S> {
     type Target = Open;
     fn deref(&self) -> &Open {
         &self.open
     }
 }
 
-impl<S: SecretStore> std::ops::DerefMut for Saving<'_, S> {
+impl<S: SecretStore + 'static> std::ops::DerefMut for Saving<'_, S> {
     fn deref_mut(&mut self) -> &mut Open {
         &mut self.open
     }
 }
 
-impl<S: SecretStore> Drop for Saving<'_, S> {
+impl<S: SecretStore + 'static> Drop for Saving<'_, S> {
     fn drop(&mut self) {
         if !self.saved
             && let Err(e) = self.save()
@@ -244,7 +245,7 @@ impl<S: SecretStore> Drop for Saving<'_, S> {
 /// A login's working state. The session lock is not held while it lives; it is taken briefly
 /// for each save. Dropped with unsaved changes, it saves once more (best effort), so the cookies of
 /// a cancelled login survive.
-struct LoginState<'a, S: SecretStore> {
+struct LoginState<'a, S: SecretStore + 'static> {
     manager: &'a SessionManager<S>,
     key: [u8; 32],
     data: SessionData,
@@ -252,7 +253,7 @@ struct LoginState<'a, S: SecretStore> {
     done: bool,
 }
 
-impl<S: SecretStore> LoginState<'_, S> {
+impl<S: SecretStore + 'static> LoginState<'_, S> {
     /// Save cookies and data under the session lock.
     async fn save(&mut self) -> Result<(), SessionError> {
         let _guard = self.manager.lock_session().await?;
@@ -267,7 +268,7 @@ impl<S: SecretStore> LoginState<'_, S> {
     }
 }
 
-impl<S: SecretStore> Drop for LoginState<'_, S> {
+impl<S: SecretStore + 'static> Drop for LoginState<'_, S> {
     fn drop(&mut self) {
         if self.done {
             return;
@@ -280,6 +281,39 @@ impl<S: SecretStore> Drop for LoginState<'_, S> {
         if let Err(e) = saved {
             eprintln!("windesheim-mcp: warning: could not save the session: {e}");
         }
+    }
+}
+
+/// The account's credentials: `WINDESHEIM_PASSWORD` or the keychain (see [`password_from`]).
+fn credentials_from<S: SecretStore + ?Sized>(
+    secrets: &S,
+    account: &str,
+) -> Result<Credentials, SessionError> {
+    let password = password_from(std::env::var("WINDESHEIM_PASSWORD").ok(), || {
+        secrets.get(&password_key(account))
+    })?;
+    Ok(Credentials {
+        username: account.to_owned(),
+        password,
+    })
+}
+
+/// The session key from the keychain, created there on first use; `None` when the keychain is
+/// unavailable (the key file is used then).
+fn keychain_key<S: SecretStore + ?Sized>(secrets: &S) -> Result<Option<[u8; 32]>, SessionError> {
+    match secrets.get(SESSION_KEY) {
+        Ok(Some(k)) => k.try_into().map(Some).map_err(|_| SessionError::Corrupt),
+        Ok(None) => {
+            let mut k = [0u8; 32];
+            rand::fill(&mut k);
+            match secrets.set(SESSION_KEY, &k) {
+                Ok(()) => Ok(Some(k)),
+                Err(SessionError::Keychain(_)) => Ok(None),
+                Err(e) => Err(e),
+            }
+        }
+        Err(SessionError::Keychain(_)) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -306,10 +340,10 @@ pub fn password_from(
     }
 }
 
-impl<S: SecretStore> SessionManager<S> {
+impl<S: SecretStore + 'static> SessionManager<S> {
     pub fn new(secrets: S, state_dir: &Path, ep: Endpoints, account: String) -> Self {
         Self {
-            secrets,
+            secrets: Arc::new(secrets),
             state_dir: state_dir.to_path_buf(),
             file: SessionFile::new(state_dir),
             login_lock: LoginLock::new(state_dir),
@@ -361,13 +395,30 @@ impl<S: SecretStore> SessionManager<S> {
     }
 
     pub fn credentials(&self) -> Result<Credentials, SessionError> {
-        let password = password_from(std::env::var("WINDESHEIM_PASSWORD").ok(), || {
-            self.secrets.get(&password_key(&self.account))
-        })?;
-        Ok(Credentials {
-            username: self.account.clone(),
-            password,
-        })
+        credentials_from(&*self.secrets, &self.account)
+    }
+
+    /// [`Self::credentials`] for async callers: the keychain call runs on the blocking pool.
+    async fn credentials_off_runtime(&self) -> Result<Credentials, SessionError> {
+        let account = self.account.clone();
+        self.keychain(move |s| credentials_from(s, &account)).await
+    }
+
+    /// Run a keychain call on tokio's blocking pool: keychain backends block (D-Bus, the
+    /// Security framework, Credential Manager) and must not stall the async worker threads.
+    async fn keychain<T, F>(&self, f: F) -> Result<T, SessionError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&S) -> Result<T, SessionError> + Send + 'static,
+    {
+        let secrets = self.secrets.clone();
+        match tokio::task::spawn_blocking(move || f(&secrets)).await {
+            Ok(result) => result,
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Err(_) => Err(SessionError::Keychain(
+                "the keychain call was cancelled".into(),
+            )),
+        }
     }
 
     pub fn store_password(&self, password: &str) -> Result<(), SessionError> {
@@ -376,21 +427,11 @@ impl<S: SecretStore> SessionManager<S> {
     }
 
     /// The session key from the keychain (created there on first use); only when the keychain
-    /// itself is unavailable, from `session.key` in the state dir (spec §6.1).
-    fn key(&self) -> Result<[u8; 32], SessionError> {
-        match self.secrets.get(SESSION_KEY) {
-            Ok(Some(k)) => return k.try_into().map_err(|_| SessionError::Corrupt),
-            Ok(None) => {
-                let mut k = [0u8; 32];
-                rand::fill(&mut k);
-                match self.secrets.set(SESSION_KEY, &k) {
-                    Ok(()) => return Ok(k),
-                    Err(SessionError::Keychain(_)) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            Err(SessionError::Keychain(_)) => {}
-            Err(e) => return Err(e),
+    /// itself is unavailable, from `session.key` in the state dir (spec §6.1). Callers hold the
+    /// session lock, so two processes cannot both create a key.
+    async fn key(&self) -> Result<[u8; 32], SessionError> {
+        if let Some(key) = self.keychain(keychain_key).await? {
+            return Ok(key);
         }
         self.key_file_used.store(true, Ordering::Relaxed);
         self.key_file.load_or_create()
@@ -402,7 +443,7 @@ impl<S: SecretStore> SessionManager<S> {
     async fn open(&self) -> Result<Open, SessionError> {
         let guard = self.lock_session().await?;
         self.login_lock.check()?;
-        let key = self.key()?;
+        let key = self.key().await?;
         let data = self.file.load(&key)?;
         Self::open_with(guard, key, data)
     }
@@ -447,7 +488,7 @@ impl<S: SecretStore> SessionManager<S> {
     ) -> Result<Vec<SourceStatus>, SessionError> {
         let _login = self.login_lock.acquire(LOGIN_LOCK_WAIT).await?;
         // before anything is loaded or saved: no password must not touch the session file
-        let creds = self.credentials()?;
+        let creds = self.credentials_off_runtime().await?;
         let (key, data) = self.load_for_login().await?;
         let http = Http::new(jar_from_json(&data.cookies)?)?;
         let mut open = LoginState {
@@ -512,7 +553,7 @@ impl<S: SecretStore> SessionManager<S> {
     /// re-authentication: start from an empty session.
     async fn load_for_login(&self) -> Result<([u8; 32], SessionData), SessionError> {
         let _guard = self.lock_session().await?;
-        let key = self.key()?;
+        let key = self.key().await?;
         let data = match self.file.load(&key) {
             Err(SessionError::Corrupt) => SessionData::default(),
             other => other?,
@@ -814,7 +855,8 @@ impl<S: SecretStore> SessionManager<S> {
         self.login_lock.check()?;
         let existed = self.file.remove_existing()?;
         if forget_password {
-            self.secrets.delete(&password_key(&self.account))?;
+            let key = password_key(&self.account);
+            self.keychain(move |s| s.delete(&key)).await?;
         }
         Ok(existed)
     }

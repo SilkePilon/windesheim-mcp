@@ -1535,3 +1535,65 @@ async fn the_session_key_is_read_under_the_session_lock() {
     let _ = m.status().await;
     assert_eq!(unlocked.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
+
+/// A store that records the threads its calls run on.
+struct ThreadProbe {
+    inner: MemoryStore,
+    threads: std::sync::Arc<Mutex<Vec<std::thread::ThreadId>>>,
+}
+
+impl ThreadProbe {
+    fn record(&self) {
+        self.threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+    }
+}
+
+impl SecretStore for ThreadProbe {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, SessionError> {
+        self.record();
+        self.inner.get(key)
+    }
+    fn set(&self, key: &str, value: &[u8]) -> Result<(), SessionError> {
+        self.record();
+        self.inner.set(key, value)
+    }
+    fn delete(&self, key: &str) -> Result<(), SessionError> {
+        self.record();
+        self.inner.delete(key)
+    }
+}
+
+/// Keychain backends block (D-Bus, Security framework): the async API runs them off the runtime
+/// thread (here the test's own thread, a current-thread runtime).
+#[tokio::test]
+async fn keychain_calls_run_off_the_runtime_thread() {
+    let server = ans_ok_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let inner = MemoryStore::default();
+    inner.set(&password_key(ACCOUNT), b"pw").unwrap();
+    let threads = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let m = SessionManager::new(
+        ThreadProbe {
+            inner,
+            threads: threads.clone(),
+        },
+        dir.path(),
+        Endpoints::for_base(&server.uri().parse().unwrap()),
+        ACCOUNT.into(),
+    );
+    let _ = m.login(&Rec::default(), &short_2fa()).await;
+    m.ensure(Source::Ans).await.unwrap();
+    m.status().await.unwrap();
+    m.with_session(Source::Ans, |_site| async { Ok(()) })
+        .await
+        .unwrap();
+    m.logout(true).await.unwrap();
+    let me = std::thread::current().id();
+    let threads = threads.lock().unwrap();
+    // login: password + key; ensure, status, with_session: key; logout: delete
+    assert!(threads.len() >= 6, "{threads:?}");
+    assert!(threads.iter().all(|t| *t != me), "{threads:?}");
+}
