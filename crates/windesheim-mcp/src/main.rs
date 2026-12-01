@@ -1,7 +1,9 @@
 mod commands;
 mod terminal;
 
+use std::io::Write;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
@@ -41,33 +43,71 @@ enum Command {
     },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let result = match cli.command {
-        None => {
-            use clap::CommandFactory;
-            Cli::command().print_help().map_err(Into::into)
+/// Run the command on a Tokio runtime and turn its result into the exit code. The runtime is
+/// shut down without waiting for blocking tasks: a 2FA code prompt that timed out still sits in a
+/// blocking stdin read, and `#[tokio::main]` would wait for it (the process would hang).
+fn run(fut: impl Future<Output = commands::CliResult>) -> ExitCode {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("error: cannot start the async runtime: {e}");
+            return ExitCode::FAILURE;
         }
-        Some(Command::Setup { account }) => commands::setup(account).await,
-        Some(Command::Login) => commands::login().await,
-        Some(Command::Status { json }) => commands::status(json).await,
-        Some(Command::Doctor) => commands::doctor().await,
-        Some(Command::Logout { forget_password }) => commands::logout(forget_password).await,
     };
-    match result {
+    let result = rt.block_on(fut);
+    rt.shutdown_timeout(Duration::from_millis(100));
+    let code = match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
-    }
+    };
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    code
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    run(async move {
+        match cli.command {
+            None => {
+                use clap::CommandFactory;
+                Cli::command().print_help().map_err(Into::into)
+            }
+            Some(Command::Setup { account }) => commands::setup(account).await,
+            Some(Command::Login) => commands::login().await,
+            Some(Command::Status { json }) => commands::status(json).await,
+            Some(Command::Doctor) => commands::doctor().await,
+            Some(Command::Logout { forget_password }) => commands::logout(forget_password).await,
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn exit_does_not_wait_for_a_pending_blocking_read() {
+        // stands in for TerminalMfa::ask_code's stdin read after the 2FA timeout
+        let started = std::time::Instant::now();
+        let code = run(async {
+            tokio::task::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_secs(5)));
+            Err("2FA was not completed".into())
+        });
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "exit waited {:?} for the blocking task",
+            started.elapsed()
+        );
+    }
 
     #[test]
     fn cli_definition_is_valid() {
