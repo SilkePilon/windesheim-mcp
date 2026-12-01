@@ -99,6 +99,10 @@ pub enum Renewal {
 
 /// What the closure of [`SessionManager::with_session`] works with: a client on the session's
 /// cookie jar (every cookie it receives is saved afterwards) and, for mijn, the access token.
+///
+/// Use it only inside the closure: never move it (or its `http`) into a spawned task that
+/// outlives the call. The jar is saved and the session lock released when `with_session`
+/// returns, so later requests would run without the lock and their cookies would be lost.
 #[derive(Clone)]
 pub struct Site {
     pub source: Source,
@@ -114,16 +118,19 @@ impl Site {
     }
 
     /// Whether `page` shows that the site's own session is gone, so that a silent re-login and
-    /// one retry can help: HTTP 401 anywhere; Ans redirecting to `/users/sign_in`; Brightspace
-    /// redirecting to `/d2l/login` or to ADFS. The closure then returns
-    /// [`SessionError::SignedOut`].
+    /// one retry can help: HTTP 401 anywhere; Ans redirecting to `/users/sign_in` or to its
+    /// identity providers (ADFS, SURFconext); Brightspace redirecting to `/d2l/login` or to
+    /// ADFS. The closure then returns [`SessionError::SignedOut`].
     pub fn signed_out(&self, page: &Page) -> bool {
         if page.status == 401 {
             return true;
         }
         match self.source {
             Source::Ans => {
-                same_site(&page.url, &self.ep.ans) && page.url.path().starts_with("/users/sign_in")
+                is_adfs(&page.url)
+                    || is_surfconext(&page.url)
+                    || (same_site(&page.url, &self.ep.ans)
+                        && page.url.path().starts_with("/users/sign_in"))
             }
             Source::Brightspace => {
                 is_adfs(&page.url)
@@ -133,6 +140,12 @@ impl Site {
             Source::Mijn => false,
         }
     }
+}
+
+/// A SURFconext host (`surfconext.nl` or a subdomain), where Ans sends a signed-out user.
+fn is_surfconext(url: &url::Url) -> bool {
+    url.host_str()
+        .is_some_and(|h| h == "surfconext.nl" || h.ends_with(".surfconext.nl"))
 }
 
 /// Where the session file's encryption key is kept.
@@ -171,6 +184,31 @@ struct Open {
     key: [u8; 32],
     data: SessionData,
     http: Http,
+}
+
+/// An open session that is saved when dropped, so cookies and tokens survive a cancelled call
+/// or a panicking closure. Call [`Saving::save`] on the normal path to see the error.
+struct Saving<'a, S: SecretStore> {
+    manager: &'a SessionManager<S>,
+    open: Open,
+    saved: bool,
+}
+
+impl<S: SecretStore> Saving<'_, S> {
+    fn save(&mut self) -> Result<(), SessionError> {
+        self.saved = true;
+        self.manager.persist(&mut self.open)
+    }
+}
+
+impl<S: SecretStore> Drop for Saving<'_, S> {
+    fn drop(&mut self) {
+        if !self.saved
+            && let Err(e) = self.save()
+        {
+            eprintln!("windesheim-mcp: warning: could not save the session: {e}");
+        }
+    }
 }
 
 fn login_required(e: AuthError) -> SessionError {
@@ -354,23 +392,65 @@ impl<S: SecretStore> SessionManager<S> {
     /// Run `f` against `source` while holding the session lock (spec §10, phase 2): make sure the
     /// source has a session (silently), call `f`; when `f` returns [`SessionError::SignedOut`],
     /// re-authenticate silently once and call it again. The cookie jar is saved afterwards in
-    /// every case (Ans rotates its session cookie on every response). Returns `f`'s value and how
-    /// the session was obtained.
+    /// every case, also when the call is cancelled or `f` panics (Ans rotates its session
+    /// cookie on every response). Returns `f`'s value and how the session was obtained; when a
+    /// renewal happened and the call still failed, the error is [`SessionError::AfterRenewal`].
+    ///
+    /// Use this for reads, where running `f` twice is harmless. For requests that change
+    /// something (uploads, submits) use [`Self::with_session_once`].
     ///
     /// `f` is called at most twice, so it takes captured data by reference
     /// (`let url = &url; m.with_session(src, move |site| async move { site.http.get(url).await ... })`).
     pub async fn with_session<T, F, Fut>(
         &self,
         source: Source,
-        mut f: F,
+        f: F,
     ) -> Result<(T, Renewal), SessionError>
     where
         F: FnMut(Site) -> Fut,
         Fut: Future<Output = Result<T, SessionError>>,
     {
-        let mut open = self.open().await?;
-        let result = self.run_with(&mut open, source, &mut f).await;
-        self.persist(&mut open)?;
+        self.run(source, f, true).await
+    }
+
+    /// Like [`Self::with_session`], but `f` runs at most once: on [`SessionError::SignedOut`]
+    /// the session is renewed silently (so the next call works) and the error is returned,
+    /// wrapped in [`SessionError::AfterRenewal`]. Use this for requests that change something
+    /// (uploads, submits), which must not be repeated blindly.
+    pub async fn with_session_once<T, F, Fut>(
+        &self,
+        source: Source,
+        f: F,
+    ) -> Result<(T, Renewal), SessionError>
+    where
+        F: FnMut(Site) -> Fut,
+        Fut: Future<Output = Result<T, SessionError>>,
+    {
+        self.run(source, f, false).await
+    }
+
+    async fn run<T, F, Fut>(
+        &self,
+        source: Source,
+        mut f: F,
+        retry: bool,
+    ) -> Result<(T, Renewal), SessionError>
+    where
+        F: FnMut(Site) -> Fut,
+        Fut: Future<Output = Result<T, SessionError>>,
+    {
+        let mut session = Saving {
+            manager: self,
+            open: self.open().await?,
+            saved: false,
+        };
+        let result = self
+            .run_with(&mut session.open, source, &mut f, retry)
+            .await;
+        // a failed save must not hide what the call did
+        if let Err(e) = session.save() {
+            eprintln!("windesheim-mcp: warning: could not save the session: {e}");
+        }
         result
     }
 
@@ -379,6 +459,7 @@ impl<S: SecretStore> SessionManager<S> {
         open: &mut Open,
         source: Source,
         f: &mut F,
+        retry: bool,
     ) -> Result<(T, Renewal), SessionError>
     where
         F: FnMut(Site) -> Fut,
@@ -386,13 +467,19 @@ impl<S: SecretStore> SessionManager<S> {
     {
         let renewal = self.prepare(open, source).await?;
         match f(self.site(open, source)).await {
+            Ok(value) => Ok((value, renewal)),
             // only worth one silent renewal, and only if none happened just now
             Err(SessionError::SignedOut) if renewal == Renewal::None => {
                 let renewal = self.renew(open, source).await?;
-                let value = f(self.site(open, source)).await?;
-                Ok((value, renewal))
+                if !retry {
+                    return Err(SessionError::SignedOut.after(renewal));
+                }
+                match f(self.site(open, source)).await {
+                    Ok(value) => Ok((value, renewal)),
+                    Err(e) => Err(e.after(renewal)),
+                }
             }
-            other => Ok((other?, renewal)),
+            Err(e) => Err(e.after(renewal)),
         }
     }
 
@@ -630,6 +717,17 @@ mod tests {
         assert!(ans.signed_out(&page("https://site.example/x", 401)));
         assert!(!ans.signed_out(&page("https://site.example/my/results", 200)));
         assert!(!ans.signed_out(&page("https://site.example/x", 403)));
+        assert!(ans.signed_out(&page(
+            "https://site.example/users/sign_in?reason=session_limited",
+            200
+        )));
+        // Ans sent us to the identity provider: the session is gone too
+        assert!(ans.signed_out(&page("https://sts.example/adfs/ls/?SAMLRequest=x", 200)));
+        assert!(ans.signed_out(&page(
+            "https://engine.surfconext.nl/authentication/idp/single-sign-on",
+            200
+        )));
+        assert!(!ans.signed_out(&page("https://notsurfconext.nl/x", 200)));
         let bs = site(Source::Brightspace);
         assert!(bs.signed_out(&page("https://site.example/d2l/login?x=1", 200)));
         assert!(bs.signed_out(&page("https://sts.example/adfs/ls/", 200)));

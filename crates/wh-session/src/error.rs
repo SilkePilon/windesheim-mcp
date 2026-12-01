@@ -1,6 +1,8 @@
 use wh_auth::AuthError;
 use wh_http::HttpError;
 
+use crate::manager::Renewal;
+
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
     #[error(transparent)]
@@ -27,8 +29,54 @@ pub enum SessionError {
         "the site ended the session and a silent re-login did not help; run `windesheim-mcp login` (or call the `login` tool)"
     )]
     SignedOut,
+    /// The call failed although a silent renewal happened first; tools must still report the
+    /// renewal (a silent Ans re-login ended the student's Ans session in the browser).
+    #[error("{}{}", .source, renewal_note(*.renewal))]
+    AfterRenewal {
+        renewal: Renewal,
+        source: Box<SessionError>,
+    },
     #[error(
         "another windesheim-mcp process is busy with the session (a login may be waiting for your 2FA approval); try again shortly (lock file: {0})"
     )]
     LockTimeout(String),
+}
+
+fn renewal_note(renewal: Renewal) -> &'static str {
+    match renewal {
+        Renewal::SilentAnsRelogin => {
+            " (note: a silent Ans re-login ended your Ans session in the browser)"
+        }
+        Renewal::None | Renewal::Silent => "",
+    }
+}
+
+impl SessionError {
+    /// The renewal that happened before this error ([`Renewal::None`] for every error except
+    /// [`SessionError::AfterRenewal`]).
+    pub fn renewal(&self) -> Renewal {
+        match self {
+            SessionError::AfterRenewal { renewal, .. } => *renewal,
+            _ => Renewal::None,
+        }
+    }
+
+    /// The error itself, without the [`SessionError::AfterRenewal`] wrapper.
+    pub fn root(&self) -> &SessionError {
+        match self {
+            SessionError::AfterRenewal { source, .. } => source.root(),
+            other => other,
+        }
+    }
+
+    /// `self`, wrapped in [`SessionError::AfterRenewal`] when `renewal` is not `None`.
+    pub(crate) fn after(self, renewal: Renewal) -> SessionError {
+        match renewal {
+            Renewal::None => self,
+            renewal => SessionError::AfterRenewal {
+                renewal,
+                source: Box::new(self),
+            },
+        }
+    }
 }
