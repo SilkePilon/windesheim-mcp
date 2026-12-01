@@ -159,6 +159,9 @@ pub async fn authorize<H: MfaHandler>(
         .append_pair("response_mode", "form_post")
         .append_pair("login_hint", login_hint);
     let mut page = http.get(&url).await?;
+    // One Entra 2FA round per authorize: a second `ConvergedTFA` page means the first did not
+    // take; starting another BeginAuth would send the student a second push.
+    let mut tfa_done = false;
 
     for _ in 0..MAX_STEPS {
         if let Some(code) = code_form(&page, client)? {
@@ -197,7 +200,14 @@ pub async fn authorize<H: MfaHandler>(
                 _ => match mode {
                     Mode::Silent => return Err(AuthError::LoginRequired),
                     Mode::Interactive { handler, opts, .. } => match pgid.as_str() {
+                        "ConvergedTFA" if tfa_done => {
+                            return Err(site_changed(
+                                &page,
+                                "Microsoft asked for 2FA again after it was completed",
+                            ));
+                        }
                         "ConvergedTFA" => {
+                            tfa_done = true;
                             page =
                                 entra_mfa::converged_tfa(http, &page, &cfg, *handler, opts).await?;
                             continue;

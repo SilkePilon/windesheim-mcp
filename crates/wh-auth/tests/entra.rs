@@ -468,3 +468,33 @@ async fn entra_2fa_in_silent_mode_needs_login() {
     let reqs = server.received_requests().await.unwrap();
     assert!(bodies(&reqs, "/common/SAS/BeginAuth").is_empty());
 }
+
+#[tokio::test]
+async fn a_second_entra_2fa_page_is_site_changed_without_a_second_push() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let tfa = fixture("entra_tfa_push.html", "");
+    // ProcessAuth answers with the 2FA page again instead of the code
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/ProcessAuth"))
+        .respond_with(html(tfa.replace("__BASE__", &base)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    mount_tfa(&server, &tfa).await;
+    begin_ok(&server, "PhoneAppNotification", 79).await;
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/EndAuth"))
+        .respond_with(sas_json(serde_json::json!({ "Success": true })))
+        .mount(&server)
+        .await;
+    let err = interactive_authorize(&server, &Recorder::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AuthError::SiteChanged { detail, dump, .. } if detail.contains("2FA") && dump.is_some()),
+        "{err:?}"
+    );
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(bodies(&reqs, "/common/SAS/BeginAuth").len(), 1);
+}
