@@ -220,7 +220,7 @@ Errors (`thiserror`): `LoginRequired`, `WrongPassword`, `MfaDenied`, `MfaTimeout
 `Upstream { status }`, `NotFound`, `ConfirmationRequired`. Tool errors are `isError` results with a clear message
 and next step.
 
-Parsers never guess. Missing expected structure → `SiteChanged`, with the page saved (redacted) in the debug dir.
+Parsers never guess. Missing expected structure → `SiteChanged`, with a structural outline of the page saved in the debug dir (`<state_dir>/debug/login-<millis>-<n>.txt`, owner-only, newest 20 kept): elements with id/class/name/type and URLs without query or fragment, form values only as their length, scripts only as size plus `$Config` key names, short visible text with e-mail addresses and student/staff numbers removed.
 
 Tests:
 - Parser snapshot tests (`insta`) on anonymised fixtures from the spike; a scrubber removes names and numbers.

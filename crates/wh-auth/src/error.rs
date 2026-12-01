@@ -102,7 +102,7 @@ mod tests {
             unreachable!()
         };
         let mut dump = dump.unwrap();
-        dump.saved_to = Some("/state/debug/login-1.html".into());
+        dump.saved_to = Some("/state/debug/login-1.txt".into());
         let e = AuthError::SiteChanged {
             url,
             detail,
@@ -110,7 +110,7 @@ mod tests {
         };
         assert!(
             e.to_string()
-                .ends_with(": d (redacted page saved to /state/debug/login-1.html)"),
+                .ends_with(": d (redacted page saved to /state/debug/login-1.txt)"),
             "{e}"
         );
     }

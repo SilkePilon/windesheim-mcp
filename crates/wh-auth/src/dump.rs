@@ -23,16 +23,23 @@ const OPAQUE: [&str; 7] = [
     "script", "style", "noscript", "iframe", "noembed", "noframes", "xmp",
 ];
 const MAX_TEXT: usize = 200;
+/// URL path segments this long are shown only as their length.
+const MAX_SEGMENT: usize = 24;
 const MAX_OUTLINE: usize = 512 * 1024;
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|e| panic!("invalid static regex {pattern}: {e}"))
 }
 
+/// Also non-ASCII local parts and domains, and `%40` / `&#64;` / `&#x40;` for `@`.
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)[A-Za-z0-9._%+-]+(?:@|%40|&#0*64;|&#x0*40;)[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+    re(
+        r#"(?i)[^\s@<>"'(),;:/\[\]]+(?:@|%40|&#0*64;|&#x0*40;)[^\s@<>"'(),;:/\[\]]+\.[^\s@<>"'(),;:/\[\].]{2,}"#,
+    )
 });
-static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b[sp]\d{6,7}\b"));
+/// `s`/`p` plus digits; only 6-7 digits not preceded by a digit count (checked in [`scrub`]),
+/// so `user_s1234567.jpg` is caught although `_` is a word character.
+static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)[sp][0-9]+"));
 static JWT: LazyLock<Regex> =
     LazyLock::new(|| re(r"eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"));
 /// `?query` / `#fragment` of a URL or path in visible text.
@@ -47,7 +54,18 @@ static FUNCTION: LazyLock<Regex> = LazyLock::new(|| re(r"function\s+([A-Za-z_]\w
 /// E-mail addresses (also percent/entity encoded) and student/staff numbers.
 fn scrub(text: &str) -> String {
     let out = EMAIL.replace_all(text, "[redacted]");
-    ACCOUNT.replace_all(&out, "[redacted]").into_owned()
+    ACCOUNT
+        .replace_all(&out, |c: &regex::Captures<'_>| {
+            let m = c.get(0).map_or(0..0, |m| m.range());
+            let digits = m.len() - 1;
+            let after_digit = out[..m.start].ends_with(|ch: char| ch.is_ascii_digit());
+            if (6..=7).contains(&digits) && !after_digit {
+                "[redacted]".to_owned()
+            } else {
+                c[0].to_owned()
+            }
+        })
+        .into_owned()
 }
 
 fn chars(text: &str) -> String {
@@ -79,7 +97,26 @@ fn url_path(raw: &str) -> String {
     let plain = path
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || "_-.~/%:+@!$&'()*,=".contains(c));
-    if plain { scrub(path) } else { chars(path) }
+    if !plain {
+        return chars(path);
+    }
+    // keep scheme://host as is, shorten opaque path segments (tokens, ids) to their length
+    let host_end = match path.find("://") {
+        Some(i) => path[i + 3..].find('/').map_or(path.len(), |j| i + 3 + j),
+        None => 0,
+    };
+    let (origin, rest) = path.split_at(host_end);
+    let rest: Vec<String> = rest
+        .split('/')
+        .map(|seg| {
+            if seg.chars().count() >= MAX_SEGMENT || OPAQUE_RUN.is_match(seg) {
+                chars(seg)
+            } else {
+                seg.to_owned()
+            }
+        })
+        .collect();
+    scrub(&format!("{origin}{}", rest.join("/")))
 }
 
 /// Visible text: whitespace collapsed, identifiers and URL tails removed, at most [`MAX_TEXT`].
@@ -434,6 +471,53 @@ mod tests {
                 "$Config pgid=ConvergedSignIn keys=[apiCanary, canary, oAppCobranding, pgid, sCtx, sFT, urlPost]",
             ],
         );
+    }
+
+    #[test]
+    fn numbers_next_to_underscores_and_letters_are_scrubbed() {
+        let out = redact(
+            r#"<div id="usr_s1234567" class="x_P7654321 keep"><img src="/img/user_s1234567.jpg">
+            <a href="https://h.example/u/s1234567_foto/x">a</a>
+            <p>foto_p7654321.png en ids1234567x, s1234567 s7654321 maar niet 9s1234567 of s12345670</p></div>"#,
+        );
+        for s in ["1234567", "7654321"] {
+            let leftover = out.replace("9s1234567", "").replace("s12345670", "");
+            assert!(!leftover.contains(s), "{s} left in:\n{out}");
+        }
+        line_with(&out, &["div#usr_[redacted].keep"]);
+        line_with(&out, &["img src=/img/user_[redacted].jpg"]);
+        line_with(&out, &["href=https://h.example/u/[redacted]_foto/x"]);
+        line_with(
+            &out,
+            &[
+                "| foto_[redacted].png en id[redacted]x, [redacted] [redacted] maar niet 9s1234567 of s12345670",
+            ],
+        );
+    }
+
+    #[test]
+    fn opaque_url_path_segments_are_reduced_to_their_length() {
+        let out = redact(
+            r#"<a href="/reset/AbCdEfGhIjKlMnOpQrStUvWxYz012345/confirm">r</a>
+            <form action="https://login.microsoftonline.com/common/SECRETSECRETSECRETSECRET1/x"></form>
+            <img src="short/segments/only.png">"#,
+        );
+        assert!(!out.contains("SECRET") && !out.contains("AbCdEf"), "{out}");
+        line_with(&out, &["href=/reset/<32 chars>/confirm"]);
+        line_with(
+            &out,
+            &["action=https://login.microsoftonline.com/common/<25 chars>/x"],
+        );
+        line_with(&out, &["src=short/segments/only.png"]);
+    }
+
+    #[test]
+    fn non_ascii_email_addresses_are_scrubbed() {
+        let out = redact("<p>mail jörg.müller@bücher-straße.de of p.s@exämple.nl.</p>");
+        for s in ["jörg", "müller", "bücher", "exämple", "@"] {
+            assert!(!out.contains(s), "{s} left in:\n{out}");
+        }
+        line_with(&out, &["| mail [redacted] of [redacted]."]);
     }
 
     #[test]
