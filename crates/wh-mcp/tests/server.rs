@@ -59,6 +59,7 @@ fn opts() -> ServerOptions {
         notify: false,
         step_wait: Duration::from_secs(5),
         wait: Duration::from_secs(10),
+        elicit_wait: Duration::from_secs(50),
     }
 }
 
@@ -574,4 +575,51 @@ async fn unanswered_elicitation_does_not_hang_login() {
         "{out}"
     );
     assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
+}
+
+#[tokio::test]
+async fn an_unanswered_code_form_is_given_up_after_the_elicitation_cap() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_login(&server, "adfs_mfa_sms.html").await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("VerificationCode=123456"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = opts();
+    // the login itself would wait 10 s for the code; the form only 300 ms
+    options.elicit_wait = Duration::from_millis(300);
+    let handler = CodeClient {
+        hang: true,
+        ..CodeClient::default()
+    };
+    let client = connect_with(manager(&server, dir.path()), options, handler.clone()).await;
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.call_tool(CallToolRequestParams::new("login")),
+    )
+    .await
+    .expect("login waited for the form beyond the cap")
+    .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    let out = structured(&result);
+    assert_eq!(out["state"], "code_required", "{out}");
+    assert!(
+        out["message"].as_str().unwrap().contains("login_code"),
+        "{out}"
+    );
+    assert_eq!(handler.asked.lock().unwrap().len(), 1);
+    // the login still waits for the code: `login_code` finishes it
+    let result = call(&client, "login_code", json!({ "code": "123456" })).await;
+    assert_eq!(structured(&result)["state"], "done");
+    client.cancel().await.unwrap();
 }

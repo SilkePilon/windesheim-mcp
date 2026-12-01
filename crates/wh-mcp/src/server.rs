@@ -40,6 +40,9 @@ pub struct ServerOptions {
     pub step_wait: Duration,
     /// How long one `login_wait` call waits.
     pub wait: Duration,
+    /// How long `login` keeps a code form (elicitation) open before it returns `code_required`
+    /// (then `login_code` takes the code). Clients time out tool calls, so this stays short.
+    pub elicit_wait: Duration,
 }
 
 impl Default for ServerOptions {
@@ -49,6 +52,7 @@ impl Default for ServerOptions {
             notify: true,
             step_wait: Duration::from_secs(25),
             wait: Duration::from_secs(45),
+            elicit_wait: Duration::from_secs(50),
         }
     }
 }
@@ -164,15 +168,15 @@ impl WhServer {
         };
         let mut step = job.next_step(self.inner.opts.step_wait).await;
         // a client with form elicitation asks the student for the code right here, but never
-        // longer than the login itself waits for it
+        // longer than the login itself waits for it, nor than `elicit_wait` (clients time out
+        // tool calls); after that the result says to use `login_code`
+        let elicit_wait = self
+            .inner
+            .opts
+            .elicit_wait
+            .min(self.inner.opts.adfs.timeout);
         if let Progress::CodeRequired(instructions) = &step
-            && let Some(code) = elicit_code(
-                &ctx,
-                &job,
-                instructions.as_deref(),
-                self.inner.opts.adfs.timeout,
-            )
-            .await
+            && let Some(code) = elicit_code(&ctx, &job, instructions.as_deref(), elicit_wait).await
         {
             // a failed hand-over (the job moved on meanwhile): report the job's real state
             if job.send_code(&code).is_ok() {
