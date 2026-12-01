@@ -188,7 +188,10 @@ Tool names and descriptions in English; source data passed through as-is (mostly
 
 `windesheim-mcp setup` asks for the student number (`s1234567` → `s1234567@student.windesheim.nl`) and the
 password, stores the password in the OS keychain (Windows Credential Manager, macOS Keychain, Linux Secret
-Service). Fallback: `WINDESHEIM_PASSWORD` env var (also how `.mcpb` `user_config` passes it).
+Service). `WINDESHEIM_PASSWORD` (non-empty) wins over the keychain (also how `.mcpb` `user_config` passes it);
+without it the keychain is used, and a keychain error is reported as such. On systems without a usable keychain
+the session key lives in `session.key` in the state dir (32 random bytes, 0600, state dir 0700); `doctor` shows
+which key storage is in use.
 
 ### 6.2 Session store
 
@@ -262,3 +265,9 @@ Each phase gets its own implementation plan.
   and record when Ans/Brightspace switch to `login required`.
 - Phase 1 live test (2026-12-01): ADFS login with number matching, Ans, Brightspace and mijn.windesheim all active
   without a browser; Brightspace needed no SURFconext choice after the Ans login.
+- Phase 2, first task: request-under-lock API (`SessionManager::with_session`). Run each site request while
+  holding the session lock and save the rotated cookies before releasing it; on a login redirect re-auth silently
+  and retry the request once. Return whether a silent Ans re-login happened, so the tool can say that it ended the
+  browser's Ans session (§6.3).
+- Phase 2, first task: separate `login.lock` for the interactive login, so tool calls fail fast with "login in
+  progress" (and the 2FA hint) instead of waiting 30 s on the session lock while a login waits for approval.
