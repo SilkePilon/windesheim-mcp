@@ -1,0 +1,758 @@
+ <!DOCTYPE html>
+<html lang="nl-NL">
+    <head>
+        <meta http-equiv="X-UA-Compatible" content="IE=edge"/>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=1"/>
+        <meta http-equiv="content-type" content="text/html;charset=UTF-8" />
+        <meta http-equiv="cache-control" content="no-cache,no-store"/>
+        <meta http-equiv="pragma" content="no-cache"/>
+        <meta http-equiv="expires" content="-1"/>
+        <meta name='mswebdialog-title' content='Connecting to Hogeschool Windesheim'/>
+
+        <title>Multi-Factor Authentication</title>
+        
+        
+        <link rel="stylesheet" type="text/css" href="/adfs/portal/css/style.css?id=D74D4D6943F32AE6F7F11D14D601DBB0E1A58919176EE512150366B6279AAF99" /><style>.illustrationClass {background-image:url(/adfs/portal/illustration/illustration.jpg?id=623C9D2D20DE98F26B4FEB6D9B6E479E6C8849ABDAC2BB83FF154CD2A16146D2);}</style>
+
+    </head>
+    <body dir="ltr" class="body">
+    <div id="noScript" style="position:static; width:100%; height:100%; z-index:100">
+        <h1>JavaScript is vereist</h1>
+        <p>JavaScript is vereist. Deze webbrowser ondersteunt JavaScript niet of  JavaScript is niet ingeschakeld in deze webbrowser.</p>
+        <p>Raadpleeg de Help van uw webbrowser om erachter te komen of uw webbrowser JavaScript ondersteunt of hoe u JavaScript inschakelt.</p>
+    </div>
+    <script type="text/javascript" language="JavaScript">
+         document.getElementById("noScript").style.display = "none";
+    </script>
+    <div id="fullPage">
+        <div id="brandingWrapper" class="float">
+            <div id="branding"></div>
+        </div>
+        <div id="contentWrapper" class="float">
+            <div id="content">
+                <div id="header">
+                    <img class='logoImage' id='companyLogo' src='/adfs/portal/logo/logo.jpg?id=2A68BF9D90BB0F447C621EABDDF235F3719BBA386611FE2900FB74BC44C551AE' alt='Hogeschool Windesheim'/>
+                </div>
+                <main>
+                    <div id="workArea">
+                        
+    <div id="authArea" class="groupMargin">
+        <div id='mfaGreeting' class='fieldMargin bigText hidden'>Welkom s1234567@student.windesheim.nl</div><div id='mfaGreetingDescription' class='groupMargin'>Om veiligheidsredenen hebben we extra gegevens nodig om uw account te verifi&#235;ren</div>
+        
+        <div id='customAuthArea' class='groupMargin'>
+    <style>@keyframes ProgressFlagAnimation {
+    from {left: 0px;}
+    to {left:350px;}
+}
+
+.ProgressFlag.Show {
+    opacity: 1;
+}
+
+.ProgressFlag > div {
+    width: 2px;
+    height: 2px;
+    margin: 0 5px;
+    background: blue;
+    border: 1px solid blue;
+    position: relative;
+    -webkit-animation: ProgressFlagAnimation 1.45s infinite ease-in-out; /* Chrome, Safari, Opera */
+    -webkit-animation-delay: -2s; /* Chrome, Safari, Opera */
+    animation: ProgressFlagAnimation 5s infinite ease-in-out;
+    animation-delay: -2s;
+    text-align: center;
+    display: inline-block;
+}
+
+.ProgressFlag > div:nth-child(1) {
+    -webkit-animation-delay: .0s;
+}
+
+.ProgressFlag > div:nth-child(2) {
+    -webkit-animation-delay: .2s;
+}
+
+.ProgressFlag > div:nth-child(3) {
+    -webkit-animation-delay: .4s;
+}
+</style>
+    <script type="text/javascript">function DelayPopulate(elementId, value) {
+    document.getElementById(elementId).innerHTML = value;
+}
+
+function DelayPopulate_SetTimeout(elementId, value, interval) {
+    setTimeout('DelayPopulate("' + elementId + '", "' + value + '")', interval);
+}
+
+function delayPopulate(elementId, value) {
+    DelayPopulate_SetTimeout(elementId, value, 100);
+}</script>
+    <script type="text/javascript">
+        function XMLHttpRequestSupportsHtml() {
+            if (!window.XMLHttpRequest) {
+                return false;
+            }
+            var req = new window.XMLHttpRequest();
+            req.open('GET', window.location.href, false);
+            try {
+                req.responseType = 'document';
+            } catch (e) {
+                return true;
+            }
+            var ua = window.navigator.userAgent;
+            var isIE11 = /Trident.*rv[ :]*11\./.test(ua);
+            if (isIE11) {
+                return true;
+            }
+            var msie = ua.indexOf('MSIE ');
+            if (msie > 0) {
+                var version = parseInt(ua.substring(msie + 5, ua.indexOf('.', msie)), 10);
+                if (version > 9) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        function ErrorAbort(e) {
+            var form = document.getElementById('loginForm');
+            form.submit();
+        }
+
+        function AutoSubmit() {
+            if (XMLHttpRequestSupportsHtml()) {
+                var xhttp = new XMLHttpRequest();
+                var url = window.location.href;
+                xhttp.open("POST", url, true);
+                xhttp.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+                xhttp.responseType = 'document';
+                xhttp.onreadystatechange = function () {
+                    if (this.readyState === 4 && this.status === 200) {
+                        if (typeof this.responseXML.getElementById === 'function') {
+                            var context = this.responseXML.getElementById('context');
+                            document.forms['loginForm'].elements['context'].value = context.value;
+                            var complete = this.responseXML.getElementById('complete');
+                            if (complete.value == 'True') {
+                                var form = document.getElementById('loginForm');
+                                form.submit();
+                            } else {
+                                autoSubmit();
+                            }
+                        } else {
+                            var form = document.getElementById('loginForm');
+                            form.submit();
+                        }
+                    }
+                };
+                xhttp.addEventListener('error', ErrorAbort)
+                xhttp.addEventListener('abort', ErrorAbort)
+                var authMethod = document.getElementById('authMethod');
+                var authMethodValue = encodeURIComponent(authMethod.value);
+                var context = document.getElementById('context');
+                var contextValue = encodeURIComponent(context.value);
+                var data = authMethod.name + '=' + authMethodValue + '&' + context.name + '=' + contextValue;
+                xhttp.send(data);
+            } else {
+                var form = document.getElementById('loginForm');
+                form.submit();
+            }
+        }
+
+        function AutoSubmit_SetTimeout(interval) {
+            setTimeout("AutoSubmit()", interval);
+        }
+
+        function autoSubmit() {
+            AutoSubmit_SetTimeout(2500);
+        }
+    </script>
+    <div id="loginArea">
+        <form method="post" id="loginForm" autocomplete="off">
+
+            <!-- These inputs are required by the presentation framework.  Do not modify or remove -->
+            <input id="authMethod" type="hidden" name="AuthMethod" value="AzureMfaAuthentication" />
+            <input id="context" type="hidden" name="Context" value="CTX-REDACTED" />
+            <!-- End inputs are required by the presentation framework. -->
+
+            <input type="hidden" name="complete" id="complete" value="False" />
+            <input type="hidden" name="__EVENTTARGET" id="__EVENTTARGET" value="" />
+            <script type="text/javascript">var theForm = document.forms['loginForm'];
+if (!theForm) {
+    theForm = document.aspnetForm;
+}
+function __doPostBack(eventTarget) {
+    if (!theForm.onsubmit || (theForm.onsubmit() != false)) {
+        theForm.__EVENTTARGET.value = eventTarget;
+        theForm.submit();
+    }
+}</script>
+
+            <div id="instructionsDiv" class="smallTopSpacing" role="status" aria-live="polite">
+                <p id="instructions"></p>
+            </div>
+            <div id="validEntropyNumberDiv" class="largeTopSpacing" role="status" aria-live="polite">
+                <p id="validEntropyNumber" style="text-align:center;font-size:40px;font-weight:400">79</p>
+            </div>
+            <div id="Progress" class='ProgressFlag'>
+                <div></div>
+                <div></div>
+                <div></div>
+            </div>
+            <div id="linksDiv" class="largeTopSpacing smallBottomSpacing">
+                <a id="differentVerificationOption" class="actionLink" href="#" onclick="__doPostBack('differentVerificationOption'); return false;">Een andere verificatieoptie gebruiken</a>
+            </div>
+        </form>
+        <script type="text/javascript">
+            //<![CDATA[
+            function start() {
+                delayPopulate('instructions', "Open uw Microsoft Authenticator-app en tik op het nummer dat u hieronder ziet om u aan te melden.");
+                autoSubmit();
+            }
+            window.onload = start;
+            //]]>
+        </script>
+    </div>
+</div>     <div id="authOptions">
+         <form id="options" method="post" action="https://sts.windesheim.nl:443/adfs/ls/?SAMLRequest=REQ&client-request-id=00000000-0000-0000-0000-000000000000">
+             <script type="text/javascript">
+                function SelectOption(option) {
+                    var w = document.getElementById('waitingWheelDiv');
+                    if(w) w.style.display = 'inline';
+                    var i = document.getElementById('optionSelection');
+                    i.value = option;
+                    document.forms['options'].submit();
+                    return false;
+                }
+             </script>
+             <input id="optionSelection" type="hidden" name="AuthMethod" />
+             <input id="userNameInputOptionsHolder" name="UserName" value="s1234567@student.windesheim.nl" type="hidden"/>
+             <div id='authOptionLinks' class='groupMargin'><a class="actionLink" href="#" id="otherOptions" role="button" onclick="SelectOption(''); return false;">Aanmelden met andere opties</a><div id="waitingWheelDiv" style="display: none;"><div id="WaitingWheel">
+    <!-- NOTE: This style portion is identical to cookie pull page, they are not in shared css file because of legacy dependancies for custom themes-->
+    <!-- CSS for small "waiting" wheel -->
+    <style>
+        #floatingCirclesG {
+            position: relative;
+            width: 125px;
+            height: 125px;
+            margin: auto;
+            transform: scale(0.4);
+            -o-transform: scale(0.4);
+            -ms-transform: scale(0.4);
+            -webkit-transform: scale(0.4);
+            -moz-transform: scale(0.4);
+        }
+
+        .f_circleG {
+            position: absolute;
+            height: 22px;
+            width: 22px;
+            border-radius: 12px;
+            -o-border-radius: 12px;
+            -ms-border-radius: 12px;
+            -webkit-border-radius: 12px;
+            -moz-border-radius: 12px;
+            animation-name: f_fadeG;
+            -o-animation-name: f_fadeG;
+            -ms-animation-name: f_fadeG;
+            -webkit-animation-name: f_fadeG;
+            -moz-animation-name: f_fadeG;
+            animation-duration: 1.2s;
+            -o-animation-duration: 1.2s;
+            -ms-animation-duration: 1.2s;
+            -webkit-animation-duration: 1.2s;
+            -moz-animation-duration: 1.2s;
+            animation-iteration-count: infinite;
+            -o-animation-iteration-count: infinite;
+            -ms-animation-iteration-count: infinite;
+            -webkit-animation-iteration-count: infinite;
+            -moz-animation-iteration-count: infinite;
+            animation-direction: normal;
+            -o-animation-direction: normal;
+            -ms-animation-direction: normal;
+            -webkit-animation-direction: normal;
+            -moz-animation-direction: normal;
+        }
+
+        #frotateG_01 {
+            left: 0;
+            top: 51px;
+            animation-delay: 0.45s;
+            -o-animation-delay: 0.45s;
+            -ms-animation-delay: 0.45s;
+            -webkit-animation-delay: 0.45s;
+            -moz-animation-delay: 0.45s;
+        }
+
+        #frotateG_02 {
+            left: 15px;
+            top: 15px;
+            animation-delay: 0.6s;
+            -o-animation-delay: 0.6s;
+            -ms-animation-delay: 0.6s;
+            -webkit-animation-delay: 0.6s;
+            -moz-animation-delay: 0.6s;
+        }
+
+        #frotateG_03 {
+            left: 51px;
+            top: 0;
+            animation-delay: 0.75s;
+            -o-animation-delay: 0.75s;
+            -ms-animation-delay: 0.75s;
+            -webkit-animation-delay: 0.75s;
+            -moz-animation-delay: 0.75s;
+        }
+
+        #frotateG_04 {
+            right: 15px;
+            top: 15px;
+            animation-delay: 0.9s;
+            -o-animation-delay: 0.9s;
+            -ms-animation-delay: 0.9s;
+            -webkit-animation-delay: 0.9s;
+            -moz-animation-delay: 0.9s;
+        }
+
+        #frotateG_05 {
+            right: 0;
+            top: 51px;
+            animation-delay: 1.05s;
+            -o-animation-delay: 1.05s;
+            -ms-animation-delay: 1.05s;
+            -webkit-animation-delay: 1.05s;
+            -moz-animation-delay: 1.05s;
+        }
+
+        #frotateG_06 {
+            right: 15px;
+            bottom: 15px;
+            animation-delay: 1.2s;
+            -o-animation-delay: 1.2s;
+            -ms-animation-delay: 1.2s;
+            -webkit-animation-delay: 1.2s;
+            -moz-animation-delay: 1.2s;
+        }
+
+        #frotateG_07 {
+            left: 51px;
+            bottom: 0;
+            animation-delay: 1.35s;
+            -o-animation-delay: 1.35s;
+            -ms-animation-delay: 1.35s;
+            -webkit-animation-delay: 1.35s;
+            -moz-animation-delay: 1.35s;
+        }
+
+        #frotateG_08 {
+            left: 15px;
+            bottom: 15px;
+            animation-delay: 1.5s;
+            -o-animation-delay: 1.5s;
+            -ms-animation-delay: 1.5s;
+            -webkit-animation-delay: 1.5s;
+            -moz-animation-delay: 1.5s;
+        }
+
+        @keyframes f_fadeG {
+            0% {
+                background-color: rgb(47, 146, 212);
+            }
+
+            100% {
+                background-color: rgb(255, 255, 255);
+            }
+        }
+
+        @-o-keyframes f_fadeG {
+            0% {
+                background-color: rgb(47, 146, 212);
+            }
+
+            100% {
+                background-color: rgb(255, 255, 255);
+            }
+        }
+
+        @-ms-keyframes f_fadeG {
+            0% {
+                background-color: rgb(47, 146, 212);
+            }
+
+            100% {
+                background-color: rgb(255, 255, 255);
+            }
+        }
+
+        @-webkit-keyframes f_fadeG {
+            0% {
+                background-color: rgb(47, 146, 212);
+            }
+
+            100% {
+                background-color: rgb(255, 255, 255);
+            }
+        }
+
+        @-moz-keyframes f_fadeG {
+            0% {
+                background-color: rgb(47, 146, 212);
+            }
+
+            100% {
+                background-color: rgb(255, 255, 255);
+            }
+        }
+    </style>
+
+    <!-- Div containing small "waiting" wheel -->
+    <div id="floatingCirclesG">
+        <div class="f_circleG" id="frotateG_01"></div>
+        <div class="f_circleG" id="frotateG_02"></div>
+        <div class="f_circleG" id="frotateG_03"></div>
+        <div class="f_circleG" id="frotateG_04"></div>
+        <div class="f_circleG" id="frotateG_05"></div>
+        <div class="f_circleG" id="frotateG_06"></div>
+        <div class="f_circleG" id="frotateG_07"></div>
+        <div class="f_circleG" id="frotateG_08"></div>
+    </div>
+</div></div></div>
+         </form>
+      </div>
+    </div>
+
+                    </div>
+                </main>
+                <div id="footerPlaceholder"></div>
+            </div>
+            <footer id="footer">
+                <div id="footerLinks" class="floatReverse">
+                    <div><span id="copyright">&#169; 2018 Microsoft</span></div>
+                </div>
+            </footer>
+        </div>     
+    </div>
+    <script type='text/javascript'>
+//<![CDATA[
+
+var plugindef={
+  'ADFS.SCSA':'Employees -SurfSecureID',
+  'AzureMfaAuthentication':'Students -Azure MFA',
+  'windesheim.nl':'ADFS.SCSA',
+  'student.windesheim.nl':'AzureMfaAuthentication'
+}
+
+var plugintext='';
+var autoSelectTimerEnabled=false;
+var autoSelectTimeInSeconds=0;
+var autoSelectDomain="";
+var debug=true;
+
+debugText('MAATWERKPLUGIN ACTIEF'); 
+
+var plugins=[];
+function debugText(text) {
+
+    if (debug) {
+        var bodyElement=document.getElementsByTagName('body')[0];
+        var textElement=document.createTextNode(text);
+        bodyElement.appendChild(textElement);
+        bodyElement.appendChild(document.createElement("br"));
+    }
+}
+
+function isDefined(x)         { return typeof x !== 'undefined'; }
+
+function getDomainPlugIn(domain) {
+    return plugindef[domain];
+}
+
+function getAutoSelectDomain() {
+    var autoSelectDomain=undefined;
+    var authAreaElement=document.getElementById("authArea");
+    
+    if (isDefined(authAreaElement)) {
+        var bigTextElement=authAreaElement.getElementsByTagName("div")
+        bigTextElement=bigTextElement[0];
+
+        if (isDefined(bigTextElement)) {
+            var bigText=bigTextElement.innerText;
+            
+            var userPart=bigText.split(" ");
+            userPart=userPart[1];
+
+            var domainPart=userPart.split("\@");
+            domainPart=domainPart[1];
+
+            autoSelectDomain=domainPart;
+            console.log("domain=",domainPart);
+            console.log("user=",userPart);
+        }
+
+        debugText('AutoSelectDomain=['+autoSelectDomain+']');     
+        return autoSelectDomain;
+    }
+}
+
+function isOnSelectionStep() {
+	var azureMfaAuthentication = document.getElementById('AzureMfaAuthentication');
+	return azureMfaAuthentication != null;
+}
+
+function autoSelect(){
+   var domain=getAutoSelectDomain();
+   if (isDefined(domain) && isOnSelectionStep()) {
+               
+        var domainPlugin=getDomainPlugIn(domain);
+
+        if (isDefined(domainPlugin)) {
+             SelectOption(domainPlugin); 
+             return false;
+        }
+     }
+}
+
+function umcaCustomize() {
+  
+  debugText("umcaCustomize() wordt uitgevoerd");
+
+  var actionLinks=document.getElementsByClassName("actionLink");
+ 
+  getAutoSelectDomain();
+
+  plugins=[];
+
+  for(i=0;i<actionLinks.length;i++){
+    var actionLink=actionLinks[i];
+    var pluginname=actionLink.id;
+
+    if (plugindef[pluginname] != undefined) {
+        debugText("plugin herkend");
+        debugText("pluginname=["+pluginname+"]");
+
+        plugins.push(actionLink.id);
+
+        actionLink.innerText=plugindef[pluginname]+" "+plugintext;
+    }
+    else {
+        debugText("plugin niet herkend["+pluginname+"]");
+    }
+  }
+
+  if ((plugins.length > 0) && (autoSelectTimerEnabled)) {
+      
+      var countDownTime = new Date().getTime();
+      var countDownTimer = setInterval(function() {
+          var now = new Date().getTime();
+
+          var distance = countDownTime - now;
+
+          var days = Math.abs(Math.floor(distance / (1000 * 60 * 60 * 24)));
+          var hours = Math.abs(Math.floor((distance % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60)));
+          var minutes = Math.abs(Math.floor((distance % (1000 * 60 * 60)) / (1000 * 60)));
+          var seconds = Math.abs(Math.floor((distance % (1000 * 60)) / 1000));
+
+          document.getElementById("copyright").innerHTML = (autoSelectTimeInSeconds-seconds)+"("+getAutoSelectDomain()+")";
+          
+          if (seconds > autoSelectTimeInSeconds) {
+            
+            clearInterval(countDownTimer);
+            document.getElementById("copyright").innerHTML = "Auto Select!";
+            
+            var domain=getAutoSelectDomain();
+            if (isDefined(domain)) {
+                
+                var domainPlugin=getDomainPlugIn(domain);
+
+                if (isDefined(domainPlugin)) {
+
+                    SelectOption(domainPlugin); 
+                    return false;
+                }
+            }
+          }
+        }, 1000);
+    }
+}
+
+
+
+"use strict";
+
+if (navigator.userAgent.match(/iPhone/i) != null) {
+    var emails = document.querySelectorAll("input[type='email']");
+    if (emails) {
+        for (var i = 0; i < emails.length; i++) {
+            emails[i].type = 'text';
+        }
+    }
+}
+
+if (navigator.userAgent.match(/IEMobile\/10\.0/)) {
+    var msViewportStyle = document.createElement("style");
+    msViewportStyle.appendChild(
+        document.createTextNode(
+            "@-ms-viewport{width:auto!important}"
+        )
+    );
+    msViewportStyle.appendChild(
+        document.createTextNode(
+            "@-ms-viewport{height:auto!important}"
+        )
+    );
+    document.getElementsByTagName("head")[0].appendChild(msViewportStyle);
+}
+
+if (window.innerWidth && window.outerWidth && window.innerWidth !== window.outerWidth) {
+    var viewport = document.querySelector("meta[name=viewport]");
+    viewport.setAttribute('content', 'width=' + window.innerWidth + 'px; initial-scale=1.0; maximum-scale=1.0');
+}
+
+function getStyle(element, styleProp) {
+    var propStyle = null;
+
+    if (element && element.currentStyle) {
+        propStyle = element.currentStyle[styleProp];
+    }
+    else if (element && window.getComputedStyle) {
+        propStyle = document.defaultView.getComputedStyle(element, null).getPropertyValue(styleProp);
+    }
+
+    return propStyle;
+}
+
+var computeLoadIllustration = function () {
+    var branding = document.getElementById("branding");
+    var brandingDisplay = getStyle(branding, "display");
+    var brandingWrapperDisplay = getStyle(document.getElementById("brandingWrapper"), "display");
+
+    if (brandingDisplay && brandingDisplay !== "none" &&
+        brandingWrapperDisplay && brandingWrapperDisplay !== "none") {
+        var newClass = "illustrationClass";
+
+        if (branding.classList && branding.classList.add) {
+            branding.classList.add(newClass);
+        } else if (branding.className !== undefined) {
+            branding.className += " " + newClass;
+        }
+        if (window.removeEventListener) {
+            window.removeEventListener('load', computeLoadIllustration, false);
+            window.removeEventListener('resize', computeLoadIllustration, false);
+        }
+        else if (window.detachEvent) {
+            window.detachEvent('onload', computeLoadIllustration);
+            window.detachEvent('onresize', computeLoadIllustration);
+        }
+    }
+};
+
+if (window.addEventListener) {
+    window.addEventListener('resize', computeLoadIllustration, false);
+    window.addEventListener('load', computeLoadIllustration, false);
+}
+else if (window.attachEvent) {
+    window.attachEvent('onresize', computeLoadIllustration);
+    window.attachEvent('onload', computeLoadIllustration);
+}
+
+
+
+
+
+
+
+
+autoSelect();
+
+
+
+
+
+
+
+var domain_hint = "liveadminwindesheim.onmicrosoft.com";
+var mfaSecondFactorErr = "The selected authentication method is not available for";
+var mfaProofupMessage = "You will be automatically redirected in 5 seconds to set up your account for additional security verification. Once you have completed the setup, please return to the application you are attempting to access.<br><br>If you are not redirected automatically, please click <a href='{0}'>here</a>."
+var browserlocale = "nl";
+var authArea = document.getElementById("authArea");
+
+if (browserlocale == "de" || browserlocale == "de-de" || browserlocale == "de-lu" || browserlocale == "de-ch" || browserlocale == "de-en" || browserlocale == "de-li" || browserlocale == "de-no") {
+    var mfaSecondFactorErr = "Die ausgewählte Authentifizierungsmethode ist für";
+    var mfaProofupMessage = "You will be automatically redirected in 5 seconds to set up your account for additional security verification. Once you have completed the setup, please return to the application you are attempting to access.<br><br>If you are not redirected automatically, please click <a href='{0}'>here</a>."
+}   
+
+if (browserlocale == "dk" || browserlocale == "da-dk" || browserlocale == "da-gl" ) {
+    var mfaSecondFactorErr = "Den valgte godkendelsesmetode er ikke tilgængelig for";
+    var mfaProofupMessage = "You will be automatically redirected in 5 seconds to set up your account for additional security verification. Once you have completed the setup, please return to the application you are attempting to access.<br><br>If you are not redirected automatically, please click <a href='{0}'>here</a>."
+}   
+
+if (browserlocale == "en" || browserlocale == "us" || browserlocale == "us-en" || browserlocale == "en-au" || browserlocale == "en-bz" || browserlocale == "en-ca" || browserlocale == "en-gb" || browserlocale == "en-ie" || browserlocale == "en-in" || browserlocale == "en-jm" || browserlocale == "en-my" || browserlocale == "en-nz" || browserlocale == "en-ph" || browserlocale == "en-sg" || browserlocale == "en-tt" || browserlocale == "en-us" || browserlocale == "en-za" || browserlocale == "en_us" || browserlocale == "en_gb" || browserlocale == "en_ca") {
+    var mfaSecondFactorErr = "The selected authentication method is not available for";
+    var mfaProofupMessage = "You will be automatically redirected in 5 seconds to set up your account for additional security verification. Once you have completed the setup, please return to the application you are attempting to access.<br><br>If you are not redirected automatically, please click <a href='{0}'>here</a>."
+}
+
+if (browserlocale == "es" || browserlocale == "es_mx" || browserlocale == "es_US" || browserlocale == "es-ar" || browserlocale == "es-bo" || browserlocale == "es-br" || browserlocale == "es-cl" || browserlocale == "es-co" || browserlocale == "es-cr" || browserlocale == "es-do" || browserlocale == "es-ec" || browserlocale == "es-es" || browserlocale == "es-eu" || browserlocale == "es-gb" || browserlocale == "es-gt" || browserlocale == "es-hn" || browserlocale == "es-la" || browserlocale == "es-mx" || browserlocale == "es-pa" || browserlocale == "es-pe" || browserlocale == "es-pr" || browserlocale == "es-py" || browserlocale == "es-sv" || browserlocale == "es-us" || browserlocale == "es-uy" || browserlocale == "es-ve" || browserlocale == "es-xl" ) {
+    var mfaSecondFactorErr = "El método de autenticación seleccionado no está";
+    var mfaProofupMessage = "You will be automatically redirected in 5 seconds to set up your account for additional security verification. Once you have completed the setup, please return to the application you are attempting to access.<br><br>If you are not redirected automatically, please click <a href='{0}'>here</a>."
+} 
+
+if (browserlocale == "fi" || browserlocale == "fi-fi") {
+    var mfaSecondFactorErr = "Valittu todentamismenetelmä ei ole käytettävissä";
+    var mfaProofupMessage = "You will be automatically redirected in 5 seconds to set up your account for additional security verification. Once you have completed the setup, please return to the application you are attempting to access.<br><br>If you are not redirected automatically, please click <a href='{0}'>here</a>."
+} 
+
+if (browserlocale == "fr" || browserlocale == "fr-fr" || browserlocale == "fr_fr" || browserlocale == "fr-ar" || browserlocale == "fr-be" || browserlocale == "fr-ca" || browserlocale == "fr-ch" || browserlocale == "fr-cn" || browserlocale == "fr-dz" || browserlocale == "fr-lu" || browserlocale == "fr-ma" || browserlocale == "fr-mc" || browserlocale == "fr-mg" || browserlocale == "fr-pt" || browserlocale == "fr-tn" || browserlocale == "fr-us" || browserlocale == "french-france") {
+    var mfaSecondFactorErr = "La méthode d'authentification sélectionnée n'est pas";
+    var mfaProofupMessage = "Vous allez être redirigé dans 5 secondes pour pour la mise à jour de l'authentification multi-facteurs. Une fois que vous avez fait la mise à jour, merci de retourner dans l'application que vous essayez d'accéder.<br><br>Si vous n'êtes pas redirigé automatiquement, veuillez cliquer <a href='{0}'>ici</a>."
+} 
+
+if (browserlocale == "it" || browserlocale == "it-it" || browserlocale == "it-ch" || browserlocale == "it-sm") {
+    var mfaSecondFactorErr = "Il metodo di autenticazione selezionato non è";
+    var mfaProofupMessage = "You will be automatically redirected in 5 seconds to set up your account for additional security verification. Once you have completed the setup, please return to the application you are attempting to access.<br><br>If you are not redirected automatically, please click <a href='{0}'>here</a>."
+} 
+
+if (browserlocale == "nl" || browserlocale == "nl-be" || browserlocale == "nl-cw" || browserlocale == "nl-gb" || browserlocale == "nl-nl" ) {
+    var mfaSecondFactorErr = "De geselecteerde verificatiemethode is niet beschikbaar";
+    var mfaProofupMessage = "You will be automatically redirected in 5 seconds to set up your account for additional security verification. Once you have completed the setup, please return to the application you are attempting to access.<br><br>If you are not redirected automatically, please click <a href='{0}'>here</a>."
+} 
+
+if (browserlocale == "nb" || browserlocale == "nb-no" || browserlocale == "nn-no" || browserlocale == "nn-sj" || browserlocale == "no" || browserlocale == "nn") {
+    var mfaSecondFactorErr = "Den valgte godkjenningsmetoden er ikke tilgjengelig for";
+    var mfaProofupMessage = "Om 5 sekunder blir du automatisk omdirigert for oppsett av flerfaktor-autentisering (MFA) for din brukerkonto. Når du har fullført konfigurasjonen kan du returnere til applikasjonen du prøver å aksessere.<br><br>Hvis du ikke blir omdirigert automatisk, vennligst trykk <a href='{0}'>her</a>."
+}   
+
+if (browserlocale == "se" || browserlocale == "sv-se" || browserlocale == "sv-fi") {
+    var mfaSecondFactorErr = "Det går inte att använda den valda";
+    var mfaProofupMessage = "Om 5 sekunder blir du automatisk omdirigert for oppsett av flerfaktor-autentisering (MFA) for din brukerkonto. Når du har fullført konfigurasjonen kan du returnere til applikasjonen du prøver å aksessere.<br><br>Hvis du ikke blir omdirigert automatisk, vennligst trykk <a href='{0}'>her</a>."
+} 
+
+
+if (authArea) {
+    var errorMessage = document.getElementById("errorMessage");
+    if (errorMessage) {
+        if (errorMessage.innerHTML.indexOf(mfaSecondFactorErr) >= 0) {
+
+            var openingMessage = document.getElementById("openingMessage");
+            if (openingMessage) {
+                openingMessage.style.display = 'none'
+            }
+            var errorDetailsLink = document.getElementById("errorDetailsLink");
+            if (errorDetailsLink) {
+                errorDetailsLink.style.display = 'none'
+            }
+
+            errorMessage.innerHTML = "<br>" + mfaProofupMessage.replace("{0}", mfaRegisterUrl);
+            window.setTimeout(function () { window.location.href = mfaRegisterUrl; }, 5000);
+        }
+    }
+}
+
+
+
+
+//]]>
+</script>
+
+
+    </body>
+</html> 
+
