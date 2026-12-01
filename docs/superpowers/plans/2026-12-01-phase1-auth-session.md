@@ -18,7 +18,7 @@ Spec: `docs/superpowers/specs/2026-12-01-windesheim-mcp-v2-design.md` (§3 spike
 - Never log or print passwords, cookies, tokens or SAML payloads. `Credentials` has a redacting `Debug`.
 - Browser User-Agent string: `Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0`.
 - Keychain service name: `windesheim-mcp-v2`. Account format: `s1234567@student.windesheim.nl`.
-- Code, comments, CLI output, commit messages in English. End every commit message with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Code, comments, CLI output, commit messages in English. End every commit message with the `Co-Authored-By:` trailer naming the model that actually wrote the commit (as your harness specifies; the plan's examples show `Claude Opus 5.5`).
 - Test fixtures live in `crates/wh-auth/tests/fixtures/` (already committed, anonymised). Real ADFS fixtures contain the absolute host `https://sts.windesheim.nl:443`; synthetic ones contain `__BASE__`. Tests replace both with the mock server URI.
 - Edition 2024 makes `std::env::set_var` unsafe: tests must not mutate environment variables.
 
