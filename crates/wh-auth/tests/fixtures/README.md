@@ -29,3 +29,4 @@ login. Replace a synthetic file with an anonymised capture when that variant is 
 | `adfs_error_other.html` | other ADFS error page | research §7 row 9 |
 | `adfs_method_choice_scsa_only.html` | only SURFsecureID offered | research §4 |
 | `surf_sfo_autopost.html` | hand-off to the SURFsecureID gateway | research §4 |
+| `entra_tfa_push.html`, `entra_tfa_otp.html`, `entra_tfa_sms.html`, `entra_tfa_fido.html`, `entra_proofup.html` | Entra-side MFA (`ConvergedTFA`, `ConvergedProofUpRedirect`) | research §5 |

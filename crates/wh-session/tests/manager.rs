@@ -589,3 +589,53 @@ async fn site_changed_during_silent_login_saves_a_redacted_dump() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn login_answers_entra_2fa_for_mijn() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_login_mocks(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/tenant/oauth2/v2.0/authorize"))
+        .respond_with(html(fixture("entra_tfa_push.html", &base)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/BeginAuth"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "Success": true, "Ctx": "C1", "FlowToken": "F1", "SessionId": "S1", "Entropy": 42
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/EndAuth"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "Success": true })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/ProcessAuth"))
+        .respond_with(html(fixture("entra_code_formpost.html", &base)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/tenant/oauth2/v2.0/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "AT", "refresh_token": "RT", "expires_in": 3600, "scope": "s"
+        })))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let rec = Rec::default();
+    let report = manager(&server, dir.path())
+        .login(&rec, &fast_opts())
+        .await
+        .unwrap();
+    assert_eq!(
+        *rec.0.lock().unwrap(),
+        vec!["79".to_string(), "42".to_string()]
+    );
+    assert_eq!(report[2].source, Source::Mijn);
+    assert_eq!(report[2].state, SourceState::Active);
+}

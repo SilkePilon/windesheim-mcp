@@ -235,8 +235,8 @@ impl<S: SecretStore> SessionManager<S> {
         self.file.save(&open.key, &open.data)
     }
 
-    /// Full login with 2FA: Ans first (sets up the ADFS session), then Brightspace and
-    /// mijn.windesheim silently on that session.
+    /// Full login with 2FA: Ans first (sets up the ADFS session), then Brightspace silently and
+    /// mijn.windesheim on that session (Entra's own 2FA, if it ever asks, goes to `handler`).
     pub async fn login<H: MfaHandler>(
         &self,
         handler: &H,
@@ -251,17 +251,14 @@ impl<S: SecretStore> SessionManager<S> {
             other => other?,
         };
         let creds = self.credentials()?;
-        let ans = login_ans(
-            &open.http,
-            &self.ep,
-            &Mode::Interactive {
-                creds: &creds,
-                handler,
-                opts,
-            },
-        )
-        .await
-        .map_err(|e| self.dumped(e));
+        let mode = Mode::Interactive {
+            creds: &creds,
+            handler,
+            opts,
+        };
+        let ans = login_ans(&open.http, &self.ep, &mode)
+            .await
+            .map_err(|e| self.dumped(e));
         if ans.is_ok() {
             open.data.logged_in_at = Some(now());
         }
@@ -273,7 +270,8 @@ impl<S: SecretStore> SessionManager<S> {
         let bs = login_brightspace(&open.http, &self.ep, &silent)
             .await
             .map_err(|e| self.dumped(e));
-        let mijn = entra::authorize(&open.http, &self.ep, &self.ep.mijn, &self.account, &silent)
+        // interactive: should Entra ask for its own 2FA, the user is still there to answer it
+        let mijn = entra::authorize(&open.http, &self.ep, &self.ep.mijn, &self.account, &mode)
             .await
             .map_err(|e| self.dumped(e));
         let mijn_state = match mijn {

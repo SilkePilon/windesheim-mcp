@@ -6,6 +6,7 @@ pub mod adfs_page;
 pub mod dump;
 pub mod endpoints;
 pub mod entra;
+mod entra_mfa;
 pub mod error;
 pub mod sites;
 

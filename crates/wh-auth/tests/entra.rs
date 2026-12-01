@@ -205,3 +205,266 @@ async fn refresh_keeps_old_refresh_token_when_not_rotated() {
     assert_eq!(tok.access_token, "AT2");
     assert_eq!(tok.refresh_token.as_deref(), Some("OLD"));
 }
+
+fn sas_json(body: serde_json::Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(body)
+}
+
+/// `/authorize` answers with the Entra 2FA page `page`; ProcessAuth hands out the code.
+async fn mount_tfa(server: &MockServer, page: &str) {
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/tenant/oauth2/v2.0/authorize"))
+        .respond_with(html(page.replace("__BASE__", &base)))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/ProcessAuth"))
+        .respond_with(html(fixture("entra_code_formpost.html", &base)))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/tenant/oauth2/v2.0/token"))
+        .respond_with(token_json())
+        .mount(server)
+        .await;
+}
+
+async fn begin_ok(server: &MockServer, method_id: &str, entropy: u32) {
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/BeginAuth"))
+        .and(header("canary", "APICAN-TFA"))
+        .and(body_string_contains(format!(
+            r#""AuthMethodId":"{method_id}""#
+        )))
+        .and(body_string_contains(r#""Method":"BeginAuth""#))
+        .and(body_string_contains(r#""ctx":"CTX-TFA""#))
+        .respond_with(sas_json(serde_json::json!({
+            "Success": true, "Ctx": "C1", "FlowToken": "F1", "SessionId": "S1", "Entropy": entropy
+        })))
+        .mount(server)
+        .await;
+}
+
+async fn interactive_authorize(
+    server: &MockServer,
+    rec: &Recorder,
+) -> Result<wh_auth::TokenSet, AuthError> {
+    let ep = Endpoints::for_base(&server.uri().parse().unwrap());
+    let http = Http::with_empty_jar().unwrap();
+    let (c, o) = (creds(), fast());
+    authorize(
+        &http,
+        &ep,
+        &ep.mijn,
+        "s1234567@student.windesheim.nl",
+        &Mode::Interactive {
+            creds: &c,
+            handler: rec,
+            opts: &o,
+        },
+    )
+    .await
+}
+
+fn bodies(reqs: &[wiremock::Request], p: &str) -> Vec<String> {
+    reqs.iter()
+        .filter(|r| r.url.path() == p)
+        .map(|r| String::from_utf8(r.body.clone()).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn entra_push_with_number_polls_end_auth_then_processes() {
+    let server = MockServer::start().await;
+    mount_tfa(&server, &fixture("entra_tfa_push.html", "")).await;
+    begin_ok(&server, "PhoneAppNotification", 79).await;
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/EndAuth"))
+        .respond_with(sas_json(serde_json::json!({
+            "Success": false, "Retry": true, "Ctx": "C2", "FlowToken": "F2"
+        })))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/EndAuth"))
+        .respond_with(sas_json(serde_json::json!({
+            "Success": true, "Ctx": "C3", "FlowToken": "F3"
+        })))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+
+    let rec = Recorder::default();
+    let tok = interactive_authorize(&server, &rec).await.unwrap();
+    assert_eq!(tok.access_token, "AT");
+    assert_eq!(
+        *rec.prompts.lock().unwrap(),
+        vec![wh_auth::MfaPrompt::Number("79".into())]
+    );
+    let reqs = server.received_requests().await.unwrap();
+    let ends = bodies(&reqs, "/common/SAS/EndAuth");
+    assert_eq!(ends.len(), 3, "{ends:?}");
+    assert!(ends[0].contains(r#""SessionId":"S1""#) && ends[0].contains(r#""Ctx":"C1""#));
+    assert!(ends[2].contains(r#""PollCount":3"#), "{}", ends[2]);
+    let process = bodies(&reqs, "/common/SAS/ProcessAuth");
+    assert_eq!(process.len(), 1);
+    for field in [
+        "type=19",
+        "request=C3",
+        "flowToken=F3",
+        "mfaAuthMethod=PhoneAppNotification",
+        "canary=CAN-TFA",
+    ] {
+        assert!(process[0].contains(field), "{field}: {}", process[0]);
+    }
+    assert!(!process[0].contains("otc="));
+}
+
+#[tokio::test]
+async fn entra_code_is_asked_again_after_a_wrong_one() {
+    let server = MockServer::start().await;
+    mount_tfa(&server, &fixture("entra_tfa_otp.html", "")).await;
+    begin_ok(&server, "PhoneAppOTP", 0).await;
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/EndAuth"))
+        .and(body_string_contains(r#""AdditionalAuthData":"111111""#))
+        .respond_with(sas_json(serde_json::json!({
+            "Success": false, "ResultValue": "OathCodeIncorrect"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/EndAuth"))
+        .and(body_string_contains(r#""AdditionalAuthData":"222222""#))
+        .respond_with(sas_json(serde_json::json!({
+            "Success": true, "Ctx": "C3", "FlowToken": "F3"
+        })))
+        .mount(&server)
+        .await;
+
+    let rec = Recorder::default();
+    *rec.codes.lock().unwrap() = vec!["222 222".into(), "111111".into()];
+    interactive_authorize(&server, &rec).await.unwrap();
+    assert!(rec.prompts.lock().unwrap().is_empty());
+    assert_eq!(
+        *rec.asked.lock().unwrap(),
+        vec![
+            Some("Enter the 6-digit code from your authenticator app.".into()),
+            Some("OathCodeIncorrect".into())
+        ]
+    );
+    let reqs = server.received_requests().await.unwrap();
+    let process = bodies(&reqs, "/common/SAS/ProcessAuth");
+    assert!(process[0].contains("otc=222222"), "{}", process[0]);
+    assert!(
+        process[0].contains("mfaAuthMethod=PhoneAppOTP"),
+        "{}",
+        process[0]
+    );
+}
+
+#[tokio::test]
+async fn entra_sms_code_names_the_text_message() {
+    let server = MockServer::start().await;
+    mount_tfa(&server, &fixture("entra_tfa_sms.html", "")).await;
+    begin_ok(&server, "OneWaySMS", 0).await;
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/EndAuth"))
+        .and(body_string_contains(r#""AdditionalAuthData":"333333""#))
+        .respond_with(sas_json(serde_json::json!({ "Success": true })))
+        .mount(&server)
+        .await;
+    let rec = Recorder::default();
+    *rec.codes.lock().unwrap() = vec!["333333".into()];
+    interactive_authorize(&server, &rec).await.unwrap();
+    assert_eq!(
+        *rec.asked.lock().unwrap(),
+        vec![Some(
+            "Enter the code from the text message Microsoft sent you.".into()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn entra_voice_call_is_announced() {
+    let server = MockServer::start().await;
+    let page =
+        fixture("entra_tfa_push.html", "").replace("PhoneAppNotification", "TwoWayVoiceMobile");
+    mount_tfa(&server, &page).await;
+    begin_ok(&server, "TwoWayVoiceMobile", 0).await;
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/EndAuth"))
+        .respond_with(sas_json(serde_json::json!({ "Success": true })))
+        .mount(&server)
+        .await;
+    let rec = Recorder::default();
+    interactive_authorize(&server, &rec).await.unwrap();
+    assert_eq!(
+        *rec.prompts.lock().unwrap(),
+        vec![wh_auth::MfaPrompt::Call { instructions: None }]
+    );
+}
+
+#[tokio::test]
+async fn entra_denied_push_is_mfa_denied() {
+    let server = MockServer::start().await;
+    mount_tfa(&server, &fixture("entra_tfa_push.html", "")).await;
+    begin_ok(&server, "PhoneAppNotification", 79).await;
+    Mock::given(method("POST"))
+        .and(path("/common/SAS/EndAuth"))
+        .respond_with(sas_json(serde_json::json!({
+            "Success": false, "Retry": false, "ResultValue": "PhoneAppDenied"
+        })))
+        .mount(&server)
+        .await;
+    let err = interactive_authorize(&server, &Recorder::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AuthError::MfaDenied(m) if m == "PhoneAppDenied"),
+        "{err:?}"
+    );
+    let reqs = server.received_requests().await.unwrap();
+    assert!(bodies(&reqs, "/common/SAS/ProcessAuth").is_empty());
+}
+
+#[tokio::test]
+async fn entra_security_key_only_is_unsupported() {
+    let server = MockServer::start().await;
+    mount_tfa(&server, &fixture("entra_tfa_fido.html", "")).await;
+    let err = interactive_authorize(&server, &Recorder::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AuthError::UnsupportedSecondFactor { method, hint } if method == "FidoKey" && hint.contains("mysignins.microsoft.com")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn entra_proof_up_is_mfa_not_registered() {
+    let server = MockServer::start().await;
+    mount_tfa(&server, &fixture("entra_proofup.html", "")).await;
+    let err = interactive_authorize(&server, &Recorder::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AuthError::MfaNotRegistered(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn entra_2fa_in_silent_mode_needs_login() {
+    let server = MockServer::start().await;
+    mount_tfa(&server, &fixture("entra_tfa_push.html", "")).await;
+    let ep = Endpoints::for_base(&server.uri().parse().unwrap());
+    let http = Http::with_empty_jar().unwrap();
+    let err = authorize(&http, &ep, &ep.mijn, "x", &Mode::<NoInteraction>::Silent)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AuthError::LoginRequired), "{err:?}");
+    // nothing was started at Microsoft
+    let reqs = server.received_requests().await.unwrap();
+    assert!(bodies(&reqs, "/common/SAS/BeginAuth").is_empty());
+}

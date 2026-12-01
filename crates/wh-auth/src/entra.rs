@@ -1,5 +1,6 @@
 //! Microsoft Entra auth code + PKCE for mijn.windesheim.nl (spec §3.4). Entra federates to the
-//! same ADFS, so an existing ADFS session gives a token without 2FA.
+//! same ADFS, so an existing ADFS session gives a token without 2FA. If Entra itself asks for
+//! 2FA (`ConvergedTFA`), [`entra_mfa`] drives it.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,6 +12,7 @@ use wh_http::{Http, Page, find_autopost, parse_forms};
 
 use crate::adfs::{self, MfaHandler, Mode};
 use crate::endpoints::{Endpoints, EntraClient, is_adfs};
+use crate::entra_mfa;
 use crate::error::{AuthError, site_changed};
 
 const MAX_STEPS: usize = 15;
@@ -68,19 +70,42 @@ fn pkce() -> Pkce {
     }
 }
 
-/// The `$Config` object Microsoft's login pages embed.
+/// The `$Config` object Microsoft's login pages embed (2FA research §5).
 #[derive(Deserialize)]
-struct EstsConfig {
-    pgid: Option<String>,
+pub(crate) struct EstsConfig {
+    pub pgid: Option<String>,
     #[serde(rename = "urlPost")]
-    url_post: Option<String>,
+    pub url_post: Option<String>,
     #[serde(rename = "sCtx")]
-    ctx: Option<String>,
+    pub ctx: Option<String>,
     #[serde(rename = "sFT")]
-    flow_token: Option<String>,
-    canary: Option<String>,
+    pub flow_token: Option<String>,
+    pub canary: Option<String>,
     #[serde(rename = "strServiceExceptionMessage")]
-    error: Option<String>,
+    pub error: Option<String>,
+    #[serde(rename = "apiCanary")]
+    pub api_canary: Option<String>,
+    #[serde(rename = "correlationId")]
+    pub correlation_id: Option<String>,
+    #[serde(rename = "sPOST_Username")]
+    pub username: Option<String>,
+    #[serde(rename = "urlBeginAuth")]
+    pub url_begin_auth: Option<String>,
+    #[serde(rename = "urlEndAuth")]
+    pub url_end_auth: Option<String>,
+    #[serde(rename = "arrUserProofs", default)]
+    pub proofs: Vec<UserProof>,
+    pub hpgid: Option<serde_json::Value>,
+    pub hpgact: Option<serde_json::Value>,
+}
+
+/// One registered sign-in method on a `ConvergedTFA` page.
+#[derive(Deserialize)]
+pub(crate) struct UserProof {
+    #[serde(rename = "authMethodId")]
+    pub auth_method_id: String,
+    #[serde(rename = "isDefault", default)]
+    pub is_default: bool,
 }
 
 fn ests_config(html: &str) -> Option<EstsConfig> {
@@ -155,10 +180,10 @@ pub async fn authorize<H: MfaHandler>(
             continue;
         }
         if let Some(cfg) = ests_config(&page.body) {
-            if let Some(err) = cfg.error.filter(|e| !e.is_empty()) {
-                return Err(AuthError::Entra(err));
+            if let Some(err) = cfg.error.as_ref().filter(|e| !e.is_empty()) {
+                return Err(AuthError::Entra(err.clone()));
             }
-            let pgid = cfg.pgid.unwrap_or_default();
+            let pgid = cfg.pgid.clone().unwrap_or_default();
             let mut fields: Vec<(String, String)> = match pgid.as_str() {
                 "CmsiInterrupt" => vec![
                     ("ContinueAuth".into(), "true".into()),
@@ -168,17 +193,35 @@ pub async fn authorize<H: MfaHandler>(
                     ("LoginOptions".into(), "1".into()),
                     ("type".into(), "28".into()),
                 ],
-                _ if matches!(mode, Mode::Silent) => return Err(AuthError::LoginRequired),
-                _ => {
-                    return Err(site_changed(
-                        &page,
-                        format!("unexpected Microsoft page {pgid}"),
-                    ));
-                }
+                // any other page (2FA, registration, sign-in) needs the user
+                _ => match mode {
+                    Mode::Silent => return Err(AuthError::LoginRequired),
+                    Mode::Interactive { handler, opts, .. } => match pgid.as_str() {
+                        "ConvergedTFA" => {
+                            page =
+                                entra_mfa::converged_tfa(http, &page, &cfg, *handler, opts).await?;
+                            continue;
+                        }
+                        "ConvergedProofUpRedirect" => {
+                            return Err(AuthError::MfaNotRegistered(
+                                "Microsoft asks to register more sign-in information".into(),
+                            ));
+                        }
+                        _ => {
+                            return Err(site_changed(
+                                &page,
+                                format!("unexpected Microsoft page {pgid}"),
+                            ));
+                        }
+                    },
+                },
             };
-            fields.push(("ctx".into(), cfg.ctx.unwrap_or_default()));
-            fields.push(("flowToken".into(), cfg.flow_token.unwrap_or_default()));
-            fields.push(("canary".into(), cfg.canary.unwrap_or_default()));
+            fields.push(("ctx".into(), cfg.ctx.clone().unwrap_or_default()));
+            fields.push((
+                "flowToken".into(),
+                cfg.flow_token.clone().unwrap_or_default(),
+            ));
+            fields.push(("canary".into(), cfg.canary.clone().unwrap_or_default()));
             let target = page.url.join(cfg.url_post.as_deref().unwrap_or_default())?;
             page = http.post_form(&target, &fields).await?;
             continue;
