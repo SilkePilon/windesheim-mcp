@@ -262,7 +262,7 @@ Each phase gets its own implementation plan.
 - `sources` enum values for `schedule` and which personal-message query arguments are required (`userMessages`
   needs `windesheimId`).
 - Exact ADFS SSO lifetime: full login at 2026-12-01 21:52; re-check `windesheim-mcp status` after several hours
-  and record when Ans/Brightspace switch to `login required`.
+  and record when Ans/Brightspace drop from `active` to `renewable` (site session gone, ADFS SSO alive) and to `login required` (ADFS SSO gone).
 - Phase 1 live test (2026-12-01): ADFS login with number matching, Ans, Brightspace and mijn.windesheim all active
   without a browser; Brightspace needed no SURFconext choice after the Ans login.
 - Phase 2, first task: request-under-lock API (`SessionManager::with_session`). Run each site request while
