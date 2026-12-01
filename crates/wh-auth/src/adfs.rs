@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use wh_http::{Http, Page};
 
-use crate::adfs_page::{AdfsPage, classify};
+use crate::adfs_page::{AdfsPage, classify, mfa_complete};
 use crate::error::AuthError;
 
 const MAX_STEPS: usize = 200;
@@ -28,7 +28,8 @@ impl std::fmt::Debug for Credentials {
 
 /// How the user takes part in 2FA.
 pub trait MfaHandler: Send + Sync {
-    /// Called once with the number to enter in Microsoft Authenticator.
+    /// Called with the number to enter in Microsoft Authenticator, again whenever ADFS shows a
+    /// different one.
     fn on_number(&self, number: &str);
     /// Ask for a 6-digit verification code; `None` when it cannot be obtained.
     fn ask_code(&self) -> impl Future<Output = Option<String>> + Send;
@@ -55,7 +56,8 @@ pub struct AdfsOptions {
 impl Default for AdfsOptions {
     fn default() -> Self {
         Self {
-            poll_interval: Duration::from_secs(3),
+            // the ADFS page's own script polls every 2500 ms
+            poll_interval: Duration::from_millis(2500),
             timeout: Duration::from_secs(150),
             max_code_attempts: 3,
         }
@@ -89,18 +91,25 @@ pub async fn complete<H: MfaHandler>(
             _ => Err(AuthError::LoginRequired),
         };
     };
+    let debug = std::env::var_os(DEBUG_ENV).is_some();
     let deadline = Instant::now() + opts.timeout;
     let mut page = page;
     let mut sent_password = false;
     let mut last_was_credentials = false;
-    let mut announced = false;
+    let mut announced: Option<String> = None;
     let mut code_attempts = 0;
+    let mut polled = false;
 
     for _ in 0..MAX_STEPS {
         if Instant::now() >= deadline {
             return Err(AuthError::MfaTimeout(opts.timeout.as_secs()));
         }
-        match classify(&page.body) {
+        let kind = classify(&page.body);
+        let from_poll = std::mem::take(&mut polled);
+        if debug {
+            debug_line(&kind, &page, from_poll);
+        }
+        match kind {
             AdfsPage::Done => return Ok(http.follow_autoposts(page).await?),
             AdfsPage::Credentials(mut form) => {
                 if sent_password {
@@ -123,12 +132,32 @@ pub async fn complete<H: MfaHandler>(
             }
             AdfsPage::MfaNumber { number, form } => {
                 last_was_credentials = false;
-                if !announced {
+                if mfa_complete(&page.body) {
+                    // approved: submit the whole form, as the page's script does
+                    page = http.submit(&page.url, &form).await?;
+                    continue;
+                }
+                if announced.as_deref() != Some(number.as_str()) {
                     handler.on_number(&number);
-                    announced = true;
+                    announced = Some(number);
                 }
                 tokio::time::sleep(opts.poll_interval).await;
-                page = http.submit(&page.url, &form).await?;
+                // Poll like the page's script: only AuthMethod and Context, to the page URL.
+                // Re-submitting the full form would start a new MFA attempt (a new push).
+                let poll = [
+                    (
+                        "AuthMethod".to_owned(),
+                        form.get("AuthMethod")
+                            .unwrap_or("AzureMfaAuthentication")
+                            .to_owned(),
+                    ),
+                    (
+                        "Context".to_owned(),
+                        form.get("Context").unwrap_or_default().to_owned(),
+                    ),
+                ];
+                page = http.post_form(&page.url, &poll).await?;
+                polled = true;
             }
             AdfsPage::MfaCode {
                 mut form,
@@ -170,4 +199,30 @@ pub async fn complete<H: MfaHandler>(
         url: crate::error::safe_url(&page.url),
         detail: format!("ADFS did not finish after {MAX_STEPS} steps"),
     })
+}
+
+/// Set this environment variable to print one line per login step to stderr.
+pub const DEBUG_ENV: &str = "WINDESHEIM_DEBUG_LOGIN";
+
+/// One diagnostic line: step, HTTP status, body length, `#complete`, shown number.
+/// Never field values, URLs, cookies or the Context.
+fn debug_line(kind: &AdfsPage, page: &Page, polled: bool) {
+    let (step, number) = match kind {
+        AdfsPage::Credentials(_) => ("Credentials", None),
+        AdfsPage::MethodChoice(_) => ("MethodChoice", None),
+        AdfsPage::MfaNumber { number, .. } => {
+            (if polled { "Poll" } else { "MfaNumber" }, Some(number))
+        }
+        AdfsPage::MfaCode { .. } => ("MfaCode", None),
+        AdfsPage::Done => ("Done", None),
+        AdfsPage::Error(_) => ("Error", None),
+        AdfsPage::Unknown => ("Unknown", None),
+    };
+    eprintln!(
+        "[{DEBUG_ENV}] step={step} status={} len={} complete={} number={}",
+        page.status,
+        page.body.len(),
+        mfa_complete(&page.body),
+        number.map_or("-", String::as_str),
+    );
 }

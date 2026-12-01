@@ -364,3 +364,179 @@ async fn code_attempts_exhausted_is_mfa_denied() {
         "{err:?}"
     );
 }
+
+/// Bodies of all POSTs to `/adfs/ls/` that came after the method choice (no `UserName=`).
+async fn mfa_post_bodies(server: &MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method.as_str() == "POST" && r.url.path() == "/adfs/ls/")
+        .map(|r| String::from_utf8(r.body).unwrap())
+        .filter(|b| !b.contains("UserName="))
+        .collect()
+}
+
+async fn mount_number_page_after_choice(server: &MockServer) {
+    let base = server.uri();
+    mount_password_and_choice(server).await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("AuthMethod=AzureMfaAuthentication"))
+        .and(body_string_contains("UserName="))
+        .respond_with(html(fixture("adfs_mfa_number.html", &base)))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/surf/consume"))
+        .respond_with(html("<p>Welkom</p>".into()))
+        .mount(server)
+        .await;
+}
+
+fn number_page_complete(base: &str) -> String {
+    fixture("adfs_mfa_number.html", base).replace(
+        r#"id="complete" value="False""#,
+        r#"id="complete" value="True""#,
+    )
+}
+
+#[tokio::test]
+async fn poll_sends_only_auth_method_and_context() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_number_page_after_choice(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context=CTX-REDACTED"))
+        .respond_with(html(fixture("adfs_mfa_number.html", &base)))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context=CTX-REDACTED"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+
+    let http = Http::with_empty_jar().unwrap();
+    let (c, o, rec) = (creds(), fast(), Recorder::default());
+    let page = complete(
+        &http,
+        start(&server, &http).await,
+        &Mode::Interactive {
+            creds: &c,
+            handler: &rec,
+            opts: &o,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.url.path(), "/surf/consume");
+    let polls = mfa_post_bodies(&server).await;
+    assert_eq!(polls.len(), 3, "{polls:?}");
+    for body in &polls {
+        assert!(body.contains("AuthMethod=AzureMfaAuthentication"), "{body}");
+        assert!(body.contains("Context="), "{body}");
+        assert!(!body.contains("complete="), "{body}");
+        assert!(!body.contains("__EVENTTARGET"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn complete_true_submits_the_full_form_once() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_number_page_after_choice(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("complete=True"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context=CTX-REDACTED"))
+        .respond_with(html(fixture("adfs_mfa_number.html", &base)))
+        .up_to_n_times(2)
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context=CTX-REDACTED"))
+        .respond_with(html(number_page_complete(&base)))
+        .with_priority(3)
+        .mount(&server)
+        .await;
+
+    let http = Http::with_empty_jar().unwrap();
+    let (c, o, rec) = (creds(), fast(), Recorder::default());
+    let page = complete(
+        &http,
+        start(&server, &http).await,
+        &Mode::Interactive {
+            creds: &c,
+            handler: &rec,
+            opts: &o,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.url.path(), "/surf/consume");
+    let bodies = mfa_post_bodies(&server).await;
+    // three polls, then exactly one full-form submit
+    assert_eq!(bodies.len(), 4, "{bodies:?}");
+    let with_complete: Vec<_> = bodies.iter().filter(|b| b.contains("complete=")).collect();
+    assert_eq!(with_complete.len(), 1, "{bodies:?}");
+    assert!(with_complete[0].contains("complete=True"));
+    assert!(bodies[3].contains("complete=True"));
+    assert_eq!(*rec.numbers.lock().unwrap(), vec!["79".to_string()]);
+}
+
+#[tokio::test]
+async fn changed_number_is_announced_again() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_number_page_after_choice(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context=CTX-REDACTED"))
+        .respond_with(html(
+            fixture("adfs_mfa_number.html", &base).replace(">79<", ">12<"),
+        ))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context=CTX-REDACTED"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+
+    let http = Http::with_empty_jar().unwrap();
+    let (c, o, rec) = (creds(), fast(), Recorder::default());
+    complete(
+        &http,
+        start(&server, &http).await,
+        &Mode::Interactive {
+            creds: &c,
+            handler: &rec,
+            opts: &o,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        *rec.numbers.lock().unwrap(),
+        vec!["79".to_string(), "12".to_string()]
+    );
+}

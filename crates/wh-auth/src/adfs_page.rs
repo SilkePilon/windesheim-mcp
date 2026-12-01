@@ -8,7 +8,8 @@ pub enum AdfsPage {
     Credentials(Form),
     /// Choose the second factor (`form#options`).
     MethodChoice(Form),
-    /// Number matching: show `number`, then re-submit `form` until approved.
+    /// Number matching: show `number`, poll with `AuthMethod` + `Context` until `#complete` is
+    /// `True` (see [`mfa_complete`]), then submit `form`.
     MfaNumber {
         number: String,
         form: Form,
@@ -57,6 +58,19 @@ pub fn classify(html: &str) -> AdfsPage {
         Some(form) => AdfsPage::MethodChoice(form),
         None => AdfsPage::Unknown,
     }
+}
+
+/// Whether the number-matching page reports the push as approved: the value of input `#complete`
+/// is `True` (case-insensitive). The page's own script then submits `loginForm`.
+pub fn mfa_complete(html: &str) -> bool {
+    let doc = scraper::Html::parse_document(html);
+    let Ok(sel) = scraper::Selector::parse("input#complete") else {
+        return false;
+    };
+    doc.select(&sel)
+        .next()
+        .and_then(|el| el.value().attr("value"))
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
 }
 
 fn code_field(html: &str) -> Option<String> {
@@ -123,6 +137,23 @@ mod tests {
             panic!()
         };
         assert_eq!(error.as_deref(), Some("De verificatiecode is onjuist."));
+    }
+
+    #[test]
+    fn mfa_complete_flag() {
+        assert!(!mfa_complete(NUMBER));
+        let done = NUMBER.replace(
+            r#"id="complete" value="False""#,
+            r#"id="complete" value="True""#,
+        );
+        assert!(mfa_complete(&done));
+        let lower = NUMBER.replace(
+            r#"id="complete" value="False""#,
+            r#"id="complete" value="true""#,
+        );
+        assert!(mfa_complete(&lower));
+        assert!(!mfa_complete(LOGIN));
+        assert!(!mfa_complete(AUTOPOST));
     }
 
     #[test]
