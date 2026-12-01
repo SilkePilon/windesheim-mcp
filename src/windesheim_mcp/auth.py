@@ -1,9 +1,11 @@
-"""Headless Windesheim-login (ADFS sts.windesheim.nl + nummer-2FA) voor Ans en Brightspace.
+"""Headless Windesheim-login (ADFS sts.windesheim.nl + 2FA) voor Ans en Brightspace.
 
 Instellingen: omgevingsvariabelen, of ~/.config/windesheim-mcp/config.env (zie `windesheim-setup`).
 Wachtwoord komt uit de keyring van het systeem (Linux: secret-tool, macOS: Keychain), of uit
 WINDESHEIM_PASSWORD als er geen keyring is.
 Het 2FA-nummer gaat naar de gebruiker via een desktopmelding, de terminal en de callback `on_number`.
+Vraagt ADFS om een verificatiecode (TOTP uit een authenticator-app of hardwaretoken), dan haalt de
+login die op via de callback `vraag_code` en vult hem in.
 Cookies van beide sites -> STATE (0600). Verdere calls gebruiken alleen die cookies.
 """
 from __future__ import annotations
@@ -16,7 +18,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -42,6 +44,12 @@ BS = os.environ.get("BRIGHTSPACE_URL", "https://leren.windesheim.nl")
 ADFS_HOST = "sts.windesheim.nl"
 IDP_NAAM = "Hogeschool Windesheim"
 MFA_TIMEOUT_S = 150
+
+CODE_SELECTOR = "#verificationCodeInput"  # ADFS-pagina "Voer de verificatiecode ... in"
+CODE_KNOP = "#signInButton"
+CODE_POGINGEN = 3
+
+VraagCode = Callable[[], Awaitable[str]]
 
 NUMMER_SELECTORS = ["#validationEntropyNumber", "#displaySign", ".displaySign", "[id*='ntropy']", "[class*='ntropy']"]
 
@@ -128,8 +136,20 @@ async def _vind_nummer(page: Page) -> str | None:
     return None
 
 
-async def _adfs(page: Page, on_number: Callable[[str], None]) -> None:
-    """Vul ADFS-formulier in (als dat er staat) en wacht tot de pagina ADFS verlaat."""
+async def _code_veld(page: Page) -> tuple[bool, bool]:
+    """(zichtbaar, leeg) voor het veld van de verificatiecode op de ADFS-pagina."""
+    veld = await page.query_selector(CODE_SELECTOR)
+    if not (veld and await veld.is_visible()):
+        return False, False
+    return True, not await veld.input_value()
+
+
+async def _adfs(page: Page, on_number: Callable[[str], None], vraag_code: VraagCode | None = None) -> None:
+    """Vul ADFS-formulier in (als dat er staat) en wacht tot de pagina ADFS verlaat.
+
+    Twee soorten 2FA: een nummer om in Microsoft Authenticator goed te keuren (`on_number`), of een
+    verificatiecode die de gebruiker intikt (`vraag_code`).
+    """
     if await page.query_selector("#passwordInput"):
         user = await page.query_selector("#userNameInput")
         if user and not (await user.input_value()):
@@ -138,6 +158,7 @@ async def _adfs(page: Page, on_number: Callable[[str], None]) -> None:
         await _debug(page, "adfs-form")
         await page.click("#submitButton")
     genoemd = False
+    code_pogingen = 0
     eind = time.monotonic() + MFA_TIMEOUT_S
     vorige = ""
     while time.monotonic() < eind:
@@ -145,15 +166,41 @@ async def _adfs(page: Page, on_number: Callable[[str], None]) -> None:
         if host(page.url) != ADFS_HOST:
             return
         try:
-            fout = await page.query_selector("#errorText")
+            fout_el = await page.query_selector("#errorText")
+            fout = (await fout_el.inner_text()).strip() if fout_el else ""
+            code_zichtbaar, code_leeg = await _code_veld(page)
         except PlaywrightError:  # pagina navigeert net (bv. 2FA goedgekeurd)
             continue
-        if fout and (await fout.inner_text()).strip():
-            await _debug(page, "adfs-fout")
-            raise LoginError(f"ADFS weigert: {(await fout.inner_text()).strip()}")
         if page.url != vorige:
             vorige = page.url
             await _debug(page, "adfs")
+        # Een foute of verlopen code geeft de codepagina opnieuw, met een melding in #errorText:
+        # dat is een nieuwe poging, geen harde weigering.
+        if fout and not code_zichtbaar:
+            await _debug(page, "adfs-fout")
+            raise LoginError(f"ADFS weigert: {fout}")
+        if code_zichtbaar and (code_leeg or fout):
+            if vraag_code is None:
+                raise LoginError("Windesheim vraagt een verificatiecode, maar deze login kan er geen opvragen.")
+            if code_pogingen >= CODE_POGINGEN:
+                await _debug(page, "adfs-fout")
+                raise LoginError(f"Verificatiecode {CODE_POGINGEN} keer niet geaccepteerd"
+                                 + (f": {fout}" if fout else "."))
+            code_pogingen += 1
+            await _debug(page, "code")
+            notify("Windesheim 2FA", "Voer de verificatiecode uit je authenticator-app in.")
+            try:
+                code = await asyncio.wait_for(vraag_code(), timeout=max(eind - time.monotonic(), 1))
+            except asyncio.TimeoutError:
+                break
+            await page.fill(CODE_SELECTOR, re.sub(r"\s", "", code))
+            # wacht tot ADFS de code verwerkt heeft, anders lijkt de oude foutmelding een nieuwe weigering
+            try:
+                async with page.expect_navigation(timeout=30_000):
+                    await page.click(CODE_KNOP)
+            except PlaywrightError:
+                pass
+            continue
         if not genoemd:
             try:
                 n = await _vind_nummer(page)
@@ -165,10 +212,10 @@ async def _adfs(page: Page, on_number: Callable[[str], None]) -> None:
                 notify(f"Windesheim 2FA: {n}", f"Typ {n} in de Authenticator-app op je telefoon en keur goed.")
                 on_number(n)
     await _debug(page, "adfs-timeout")
-    raise LoginError("2FA niet goedgekeurd binnen de tijd.")
+    raise LoginError("2FA niet afgerond binnen de tijd.")
 
 
-async def _ans(page: Page, on_number: Callable[[str], None]) -> None:
+async def _ans(page: Page, on_number: Callable[[str], None], vraag_code: VraagCode | None = None) -> None:
     await page.goto(f"{ANS}/users/sign_in", wait_until="domcontentloaded")
     if "sign_in" not in page.url:
         return  # al ingelogd
@@ -187,7 +234,7 @@ async def _ans(page: Page, on_number: Callable[[str], None]) -> None:
         if host(page.url) == ADFS_HOST or (host(page.url) == "ans.app" and "sign_in" not in page.url):
             break
     if host(page.url) == ADFS_HOST:
-        await _adfs(page, on_number)
+        await _adfs(page, on_number, vraag_code)
     for _ in range(60):
         if host(page.url) == "ans.app" and "sign_in" not in page.url and "/users/" not in page.url:
             return
@@ -196,7 +243,7 @@ async def _ans(page: Page, on_number: Callable[[str], None]) -> None:
     raise LoginError(f"Ans-login niet afgerond (staat op {page.url.split('?')[0]})")
 
 
-async def _brightspace(page: Page, on_number: Callable[[str], None]) -> None:
+async def _brightspace(page: Page, on_number: Callable[[str], None], vraag_code: VraagCode | None = None) -> None:
     await page.goto(f"{BS}/d2l/login", wait_until="domcontentloaded")
     eind = time.monotonic() + 90
     geklikt = False
@@ -215,13 +262,14 @@ async def _brightspace(page: Page, on_number: Callable[[str], None]) -> None:
             if await idp.count():
                 await idp.first.click()
         elif h == ADFS_HOST:
-            await _adfs(page, on_number)
+            await _adfs(page, on_number, vraag_code)
         await asyncio.sleep(0.5)
     await _debug(page, "bs-fail")
     raise LoginError(f"Brightspace-login niet afgerond (staat op {page.url.split('?')[0]})")
 
 
-async def login(on_number: Callable[[str], None] = lambda n: None, ans: bool = True, brightspace: bool = True) -> Path:
+async def login(on_number: Callable[[str], None] = lambda n: None, ans: bool = True, brightspace: bool = True,
+                vraag_code: VraagCode | None = None) -> Path:
     """Volledige headless login. Geeft het pad van de opgeslagen state terug."""
     account()
     _state_dir()
@@ -232,9 +280,9 @@ async def login(on_number: Callable[[str], None] = lambda n: None, ans: bool = T
         page = await ctx.new_page()
         try:
             if ans:
-                await _ans(page, on_number)
+                await _ans(page, on_number, vraag_code)
             if brightspace:
-                await _brightspace(page, on_number)
+                await _brightspace(page, on_number, vraag_code)
             tmp = STATE.with_suffix(".tmp")
             os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
             await ctx.storage_state(path=str(tmp))
@@ -258,13 +306,57 @@ def _toon_nummer(n: str) -> None:
           f"  Open Microsoft Authenticator, tik {n} in en keur goed (binnen ~60 s).\n", flush=True)
 
 
+async def _lees_regel(prompt: str) -> str:
+    """Lees een regel van stdin zonder thread die bij een time-out blijft hangen (to_thread(input) blokkeert
+    bij het afsluiten van asyncio.run tot er alsnog invoer komt)."""
+    print(prompt, end="", flush=True)
+    loop = asyncio.get_running_loop()
+    regel: asyncio.Future[str] = loop.create_future()
+
+    def zet(tekst: str) -> None:
+        if not regel.done():
+            regel.set_result(tekst)
+
+    try:
+        fd = sys.stdin.fileno()
+        loop.add_reader(fd, lambda: zet(sys.stdin.readline()))
+    except (NotImplementedError, ValueError, OSError, AttributeError):
+        # bv. Windows (Proactor-loop): daemon-thread, die houdt het afsluiten niet tegen
+        import threading
+
+        def lees() -> None:
+            tekst = sys.stdin.readline()
+            try:
+                loop.call_soon_threadsafe(zet, tekst)
+            except RuntimeError:  # loop al gesloten na een time-out
+                pass
+
+        threading.Thread(target=lees, daemon=True).start()
+        tekst = await regel
+    else:
+        try:
+            tekst = await regel
+        finally:
+            loop.remove_reader(fd)
+    if not tekst:
+        raise LoginError("Geen invoer: stdin is gesloten.")
+    return tekst.strip()
+
+
+async def _vraag_code_cli() -> str:
+    print("\n  Windesheim vraagt een verificatiecode (6 cijfers uit je authenticator-app).", flush=True)
+    return await _lees_regel("  Verificatiecode: ")
+
+
 def login_cli() -> None:
     """`windesheim-login`: inloggen vanuit de terminal; het 2FA-nummer verschijnt hier (en als melding)."""
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
     args = set(sys.argv[1:])
-    print("Inloggen bij Windesheim (Ans + Brightspace)... het 2FA-nummer verschijnt zo hieronder.", flush=True)
+    print("Inloggen bij Windesheim (Ans + Brightspace)... het 2FA-nummer of de vraag om een code verschijnt zo hieronder.",
+          flush=True)
     try:
-        pad = asyncio.run(login(_toon_nummer, ans="--alleen-bs" not in args, brightspace="--alleen-ans" not in args))
+        pad = asyncio.run(login(_toon_nummer, ans="--alleen-bs" not in args, brightspace="--alleen-ans" not in args,
+                                vraag_code=_vraag_code_cli))
     except LoginError as e:
         print(f"Login mislukt: {e}", file=sys.stderr)
         raise SystemExit(1) from e

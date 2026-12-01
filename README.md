@@ -7,9 +7,10 @@ platforms Windesheim students use every day:
   downloading what you handed in, and uploading / submitting (only after you confirm).
 - **Brightspace** (`leren.windesheim.nl`): courses, content, files, assignments, calendar and grades.
 
-You log in **once** for both, with your normal Windesheim account and the number-matching 2FA in
-Microsoft Authenticator. The login runs headless in the background; you only type a two-digit number on your
-phone.
+You log in **once** for both, with your normal Windesheim account and your 2FA: either the number-matching
+prompt in Microsoft Authenticator, or a 6-digit verification code from any authenticator app or hardware token.
+The login runs headless in the background; you only type the two-digit number in Authenticator, or give the
+6-digit code from your app.
 
 > Unofficial student project. Not affiliated with or endorsed by Windesheim, Ans or D2L. It uses your own account
 > and does nothing you couldn't do in the browser yourself. Use it at your own risk.
@@ -29,7 +30,7 @@ phone.
 | Python | 3.12 or newer |
 | [uv](https://docs.astral.sh/uv/) | installs the Python dependencies |
 | Password storage | Linux: `secret-tool` (package `libsecret-tools` on Debian/Ubuntu, `libsecret` on Fedora). macOS: the built-in Keychain. |
-| Phone | Microsoft Authenticator set up for your Windesheim account |
+| 2FA | Microsoft Authenticator (number matching), or any authenticator app / hardware token that gives a verification code |
 | Optional | `poppler-utils` (`pdftoppm`, `pdfinfo`) for PDF previews in the hand-in screen |
 
 ## Installation
@@ -70,6 +71,14 @@ After a few seconds you will see a box like this:
 
 Open **Microsoft Authenticator**, type that number and approve. The terminal then prints `Ingelogd.` and the session
 is saved. You also get a desktop notification with the same number.
+
+If your account uses a **verification code** instead (Google Authenticator, Authy, 1Password, a hardware token, ...),
+the terminal asks for it:
+
+```
+  Windesheim vraagt een verificatiecode (6 cijfers uit je authenticator-app).
+  Verificatiecode: 123456
+```
 
 ## Connect it to your AI client
 
@@ -123,6 +132,10 @@ In the chat it works in two steps:
 2. You type the number in Microsoft Authenticator and approve. `login_wait` (or the login card) then finishes the
    login.
 
+With a verification code, `login_start` returns `code_nodig: true` instead of a number. You give the assistant the
+6-digit code from your app and it passes it on with `login_code`, which finishes the login. The login card shows an
+input field for the code.
+
 Good to know:
 
 - The number expires after about **60 seconds**. Too late? Just start again.
@@ -137,7 +150,7 @@ Tool descriptions are in Dutch, because the platforms are.
 
 | Tool | What it does |
 |---|---|
-| `login_start`, `login_wait`, `status` | Log in (2FA number), wait for approval, check whether the sessions are still valid |
+| `login_start`, `login_wait`, `login_code`, `status` | Log in (2FA number or verification code), wait for approval, pass on the code, check whether the sessions are still valid |
 | `ans_assignments` | All Ans assignments and tests with course code, DP number, status and deadline |
 | `ans_result` | One result: points, chosen rubric level per criterion, teacher feedback, handed-in files |
 | `ans_results_overview` | Overview of all graded assignments |
