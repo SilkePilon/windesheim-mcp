@@ -1,6 +1,7 @@
 //! The MCP server (rmcp, stdio): session tools (`login`, `login_wait`, `login_code`, `status`,
 //! `logout`). Source tools follow in later phases.
 
+pub mod errors;
 pub mod job;
 pub mod output;
 pub mod server;

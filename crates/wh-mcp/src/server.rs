@@ -14,6 +14,7 @@ use wh_auth::AdfsOptions;
 use wh_session::SessionError;
 
 use crate::Manager;
+use crate::errors::session_error_text;
 use crate::job::{LoginJob, Progress};
 use crate::output::{LoginOutput, LogoutOutput, StatusOutput};
 
@@ -240,11 +241,11 @@ impl WhServer {
         let manager = self.manager()?;
         match manager.status().await {
             Ok(status) => Ok(Json(StatusOutput::from_status(&status))),
-            // `root()` sees through an `AfterRenewal` wrapper; its Display keeps the renewal note
+            // `root()` sees through an `AfterRenewal` wrapper
             Err(e) if matches!(e.root(), SessionError::LoginInProgress) => Ok(Json(
                 StatusOutput::login_in_progress(manager.account(), self.own_login_running().await),
             )),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(session_error_text(&e, self.own_login_running().await)),
         }
     }
 
@@ -267,14 +268,10 @@ impl WhServer {
         let manager = self.manager()?;
         let removed = match manager.logout_reporting(args.forget_password).await {
             Ok(removed) => removed,
-            Err(e) if matches!(e.root(), SessionError::LoginInProgress) => {
-                return Err(if self.own_login_running().await {
-                    "a login is waiting for 2FA; finish it with `login_wait` first".to_owned()
-                } else {
-                    format!("not logged out: {}", crate::job::OTHER_PROCESS_LOGIN)
-                });
+            Err(e) => {
+                let text = session_error_text(&e, self.own_login_running().await);
+                return Err(format!("not logged out: {text}"));
             }
-            Err(e) => return Err(e.to_string()),
         };
         Ok(Json(LogoutOutput {
             session_removed: removed,

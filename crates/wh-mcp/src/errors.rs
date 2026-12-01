@@ -1,0 +1,95 @@
+//! Tool text for session errors, shared by every tool (the session tools now, the source tools
+//! of later phases).
+
+use wh_session::{Renewal, SessionError};
+
+/// Advice when the login lock is held by another windesheim-mcp process.
+pub const OTHER_PROCESS_LOGIN: &str = "another windesheim-mcp process is logging in right now; \
+finish the 2FA there (terminal or another app), then call `status`";
+
+/// Appended whenever a silent Ans re-login happened (spec §6.3).
+pub const ANS_RELOGIN_NOTICE: &str = "Note: Ans was logged in again without 2FA, which ended the \
+student's Ans session in the browser.";
+
+/// The text a tool returns for `e`. `own_login_running`: this server's own login job is running
+/// (so `LoginInProgress` is ours, not another process's). Looks through the `AfterRenewal`
+/// wrapper and adds [`ANS_RELOGIN_NOTICE`] when a silent Ans re-login happened first.
+pub fn session_error_text(e: &SessionError, own_login_running: bool) -> String {
+    let text = match e.root() {
+        SessionError::LoginInProgress if own_login_running => {
+            "a login is waiting for 2FA; finish it with `login_wait` (or `login_code`) first".into()
+        }
+        SessionError::LoginInProgress => OTHER_PROCESS_LOGIN.to_owned(),
+        SessionError::SessionRenewed => "the session had expired and was renewed without 2FA, \
+            but the action was not completed: run it again"
+            .into(),
+        SessionError::LoginRequired => {
+            "login required: call `login` (the student approves it with 2FA)".into()
+        }
+        SessionError::SignedOut => "the site ended the session and a silent re-login did not \
+            help; login required: call `login` (the student approves it with 2FA)"
+            .into(),
+        other => other.to_string(),
+    };
+    match e.renewal() {
+        Renewal::SilentAnsRelogin => format!("{text} {ANS_RELOGIN_NOTICE}"),
+        Renewal::None | Renewal::Silent => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn after(renewal: Renewal, e: SessionError) -> SessionError {
+        SessionError::AfterRenewal {
+            renewal,
+            source: Box::new(e),
+        }
+    }
+
+    #[test]
+    fn login_in_progress_names_who_is_logging_in() {
+        let own = session_error_text(&SessionError::LoginInProgress, true);
+        assert!(own.contains("`login_wait`"), "{own}");
+        let other = session_error_text(&SessionError::LoginInProgress, false);
+        assert_eq!(other, OTHER_PROCESS_LOGIN);
+    }
+
+    #[test]
+    fn login_required_and_signed_out_point_to_the_login_tool() {
+        for e in [SessionError::LoginRequired, SessionError::SignedOut] {
+            let text = session_error_text(&e, false);
+            assert!(text.contains("call `login`"), "{text}");
+            // tool text, not CLI advice
+            assert!(!text.contains("windesheim-mcp login"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_renewed_session_says_to_run_the_action_again() {
+        let text = session_error_text(&after(Renewal::Silent, SessionError::SessionRenewed), false);
+        assert!(text.contains("run it again"), "{text}");
+        assert!(!text.contains("browser"), "{text}");
+    }
+
+    #[test]
+    fn a_silent_ans_relogin_is_always_reported_once() {
+        let e = after(Renewal::SilentAnsRelogin, SessionError::SessionRenewed);
+        let text = session_error_text(&e, false);
+        assert!(text.contains("run it again"), "{text}");
+        assert!(text.ends_with(ANS_RELOGIN_NOTICE), "{text}");
+        assert_eq!(text.matches("browser").count(), 1, "{text}");
+
+        let e = after(Renewal::SilentAnsRelogin, SessionError::Corrupt);
+        let text = session_error_text(&e, false);
+        assert!(text.starts_with("the session file is corrupt"), "{text}");
+        assert!(text.ends_with(ANS_RELOGIN_NOTICE), "{text}");
+    }
+
+    #[test]
+    fn other_errors_keep_their_own_text() {
+        let text = session_error_text(&SessionError::NoPassword, false);
+        assert_eq!(text, SessionError::NoPassword.to_string());
+    }
+}

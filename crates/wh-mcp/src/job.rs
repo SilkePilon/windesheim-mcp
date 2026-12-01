@@ -9,9 +9,10 @@ use std::time::Duration;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
 use wh_auth::{AdfsOptions, MfaHandler, MfaPrompt};
-use wh_session::{SessionError, SourceStatus};
+use wh_session::SourceStatus;
 
 use crate::Manager;
+use crate::errors::session_error_text;
 
 /// Where the login is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,19 +40,6 @@ fn publish(tx: &watch::Sender<Step>, progress: Progress) {
         step.progress = progress;
     });
 }
-
-/// The error text of a failed login. `LoginInProgress` here means another process holds the
-/// login lock (this server runs one job at a time).
-pub fn login_error_text(e: &SessionError) -> String {
-    match e.root() {
-        SessionError::LoginInProgress => OTHER_PROCESS_LOGIN.to_owned(),
-        _ => e.to_string(),
-    }
-}
-
-/// Advice when the login lock is held by another windesheim-mcp process.
-pub const OTHER_PROCESS_LOGIN: &str = "another windesheim-mcp process is logging in right now; \
-finish the 2FA there (terminal or another app), then call `status`";
 
 /// The 2FA side of a job: publishes prompts, waits for a code from `login_code`/elicitation.
 pub struct JobMfa {
@@ -121,7 +109,9 @@ impl LoginJob {
             manager
                 .login(&*mfa, &opts)
                 .await
-                .map_err(|e| login_error_text(&e))
+                // `LoginInProgress` here means another process holds the login lock (this
+                // server runs one job at a time)
+                .map_err(|e| session_error_text(&e, false))
         })
     }
 

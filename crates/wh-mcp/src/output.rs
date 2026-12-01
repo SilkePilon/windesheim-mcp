@@ -215,7 +215,7 @@ impl StatusOutput {
             } else {
                 format!(
                     "Sources are not checked: {}.",
-                    crate::job::OTHER_PROCESS_LOGIN
+                    crate::errors::OTHER_PROCESS_LOGIN
                 )
             },
         }
