@@ -36,11 +36,32 @@ impl From<reqwest::Error> for HttpError {
 }
 
 /// A fetched page: final URL after redirects, status and body text.
-#[derive(Debug, Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Page {
     pub url: Url,
     pub status: u16,
     pub body: String,
+}
+
+/// Never prints the body or the query string: both can carry tokens or SAML payloads.
+impl std::fmt::Debug for Page {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Page")
+            .field("url", &safe_url(&self.url))
+            .field("status", &self.status)
+            .field("body", &format_args!("\"<{} bytes>\"", self.body.len()))
+            .finish()
+    }
+}
+
+/// scheme://host[:port]/path, without user info, query or fragment (those can carry SAML payloads).
+pub fn safe_url(url: &Url) -> String {
+    let mut u = url.clone();
+    u.set_query(None);
+    u.set_fragment(None);
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+    u.to_string()
 }
 
 #[derive(Clone)]
@@ -142,6 +163,32 @@ pub fn jar_from_json(json: &str) -> Result<CookieJar, HttpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_debug_hides_body_and_query() {
+        let page = Page {
+            url: "https://sts.example/adfs/ls/?SAMLRequest=SECRETQ#frag"
+                .parse()
+                .unwrap(),
+            status: 200,
+            body: "<input name=Context value=SECRET-BODY>".into(),
+        };
+        let shown = format!("{page:?}");
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(shown.contains("https://sts.example/adfs/ls/"), "{shown}");
+        assert!(shown.contains("200"), "{shown}");
+        assert!(shown.contains("<38 bytes>"), "{shown}");
+        let copy = page.clone();
+        assert_eq!(copy, page);
+    }
+
+    #[test]
+    fn safe_url_strips_query_fragment_and_userinfo() {
+        let u: Url = "https://user:pw@sts.example.nl:444/adfs/ls/?SAMLRequest=X#f"
+            .parse()
+            .unwrap();
+        assert_eq!(safe_url(&u), "https://sts.example.nl:444/adfs/ls/");
+    }
 
     #[tokio::test]
     async fn request_errors_carry_no_url() {

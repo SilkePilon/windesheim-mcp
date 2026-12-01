@@ -8,7 +8,7 @@ use url::Url;
 /// OAuth `code` forms are deliberately not included: the Entra flow reads them itself.
 pub const AUTOPOST_FIELDS: [&str; 3] = ["SAMLResponse", "SAMLRequest", "wresult"];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Form {
     pub id: Option<String>,
     pub action: Option<String>,
@@ -16,6 +16,23 @@ pub struct Form {
     pub method: String,
     /// Successful controls in document order (submit buttons and unchecked boxes excluded).
     pub fields: Vec<(String, String)>,
+}
+
+/// Field values (passwords, Context, SAML) and the action's query string are never printed.
+impl std::fmt::Debug for Form {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let action = self
+            .action
+            .as_deref()
+            .map(|a| a.split(['?', '#']).next().unwrap_or_default());
+        let names: Vec<&str> = self.fields.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("Form")
+            .field("id", &self.id)
+            .field("action", &action)
+            .field("method", &self.method)
+            .field("fields", &names)
+            .finish()
+    }
 }
 
 impl Form {
@@ -112,6 +129,30 @@ pub fn text_of(html: &str, css: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn form_debug_shows_field_names_only() {
+        let f = parse_forms(
+            r#"<form id="loginForm" action="/adfs/ls/?client-request-id=SECRET-Q" method="post">
+            <input name="UserName" value="s1234567"><input name="Password" value="SECRET-PW">
+            <input name="Context" value="SECRET-CTX"></form>"#,
+        )
+        .remove(0);
+        let shown = format!("{f:?}");
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(!shown.contains("s1234567"), "{shown}");
+        for part in [
+            "loginForm",
+            "/adfs/ls/",
+            "post",
+            "UserName",
+            "Password",
+            "Context",
+        ] {
+            assert!(shown.contains(part), "{part} missing: {shown}");
+        }
+        assert_eq!(f.clone(), f);
+    }
 
     #[test]
     fn parses_fields_with_gt_and_entities() {

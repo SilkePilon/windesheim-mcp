@@ -32,12 +32,7 @@ impl From<reqwest::Error> for AuthError {
 
 /// scheme://host[:port]/path, without query or fragment (those can carry SAML payloads).
 pub fn safe_url(url: &url::Url) -> String {
-    let mut u = url.clone();
-    u.set_query(None);
-    u.set_fragment(None);
-    let _ = u.set_username("");
-    let _ = u.set_password(None);
-    u.to_string()
+    wh_http::safe_url(url)
 }
 
 #[cfg(test)]

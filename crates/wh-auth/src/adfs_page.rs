@@ -2,7 +2,7 @@
 
 use wh_http::{Form, find_autopost, parse_forms, text_of};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum AdfsPage {
     /// Username/password form (`form#loginForm` with `Password`).
     Credentials(Form),
@@ -26,6 +26,27 @@ pub enum AdfsPage {
     /// An SSO auto-post form: ADFS is done.
     Done,
     Unknown,
+}
+
+/// Variant name plus the shown number / code field / error text; never form field values.
+impl std::fmt::Debug for AdfsPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AdfsPage::Credentials(_) => f.write_str("Credentials"),
+            AdfsPage::MethodChoice(_) => f.write_str("MethodChoice"),
+            AdfsPage::MfaNumber { number, .. } => {
+                f.debug_struct("MfaNumber").field("number", number).finish()
+            }
+            AdfsPage::MfaCode { field, error, .. } => f
+                .debug_struct("MfaCode")
+                .field("field", field)
+                .field("error", error)
+                .finish(),
+            AdfsPage::Error(msg) => f.debug_tuple("Error").field(msg).finish(),
+            AdfsPage::Done => f.write_str("Done"),
+            AdfsPage::Unknown => f.write_str("Unknown"),
+        }
+    }
 }
 
 pub fn classify(html: &str) -> AdfsPage {
@@ -96,6 +117,47 @@ mod tests {
     const CODE_ERR: &str = include_str!("../tests/fixtures/adfs_mfa_code_error.html");
     const WRONG_PW: &str = include_str!("../tests/fixtures/adfs_wrong_password.html");
     const AUTOPOST: &str = include_str!("../tests/fixtures/autopost_saml.html");
+
+    #[test]
+    fn debug_shows_no_field_values() {
+        let mut form = parse_forms(LOGIN).remove(0);
+        form.set("Password", "SECRET-PW");
+        let shown = format!("{:?}", AdfsPage::Credentials(form.clone()));
+        assert!(!shown.contains("SECRET-PW"), "{shown}");
+        assert!(shown.starts_with("Credentials"), "{shown}");
+
+        let number = classify(NUMBER);
+        let shown = format!("{number:?}");
+        assert!(!shown.contains("CTX-REDACTED"), "{shown}");
+        assert!(
+            shown.contains("MfaNumber") && shown.contains("79"),
+            "{shown}"
+        );
+
+        let mut code_form = parse_forms(CODE).remove(0);
+        code_form.set("VerificationCode", "SECRET-CODE");
+        let code = AdfsPage::MfaCode {
+            form: code_form,
+            field: "VerificationCode".into(),
+            error: Some("wrong code".into()),
+        };
+        let shown = format!("{code:?}");
+        assert!(!shown.contains("SECRET-CODE"), "{shown}");
+        assert!(
+            shown.contains("VerificationCode") && shown.contains("wrong code"),
+            "{shown}"
+        );
+
+        let choice = format!("{:?}", classify(CHOICE));
+        assert!(choice.starts_with("MethodChoice"), "{choice}");
+        assert_eq!(
+            format!("{:?}", AdfsPage::Error("boom".into())),
+            "Error(\"boom\")"
+        );
+        assert_eq!(format!("{:?}", AdfsPage::Done), "Done");
+        assert_eq!(format!("{:?}", AdfsPage::Unknown), "Unknown");
+        assert_eq!(classify(NUMBER), number.clone());
+    }
 
     #[test]
     fn credentials_page() {
