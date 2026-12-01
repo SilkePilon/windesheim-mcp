@@ -1,0 +1,480 @@
+//! The MCP layer end to end: an rmcp client talks to the server over an in-memory duplex pipe;
+//! the Windesheim sites are wiremock (spec §7).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use rmcp::ServiceExt;
+use rmcp::model::{CallToolRequestParams, CallToolResult};
+use rmcp::service::{RoleClient, RunningService};
+use serde_json::{Value, json};
+use wh_auth::{AdfsOptions, Endpoints};
+use wh_mcp::{DynStore, Manager, ServerOptions, WhServer};
+use wh_session::{MemoryStore, SecretStore, SessionManager, password_key};
+use wiremock::matchers::{body_string_contains, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const ACCOUNT: &str = "s1234567@student.windesheim.nl";
+
+fn fixture(name: &str, base: &str) -> String {
+    let p = format!(
+        "{}/../wh-auth/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(&p)
+        .unwrap()
+        .replace("https://sts.windesheim.nl:443", base)
+        .replace("__BASE__", base)
+}
+
+fn html(body: String) -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "text/html")
+        .set_body_string(body)
+}
+
+fn redirect(to: &str) -> ResponseTemplate {
+    ResponseTemplate::new(302).insert_header("location", to)
+}
+
+fn manager(server: &MockServer, dir: &std::path::Path) -> Result<Manager, String> {
+    let store: DynStore = Arc::new(MemoryStore::default());
+    store.set(&password_key(ACCOUNT), b"pw").unwrap();
+    Ok(SessionManager::new(
+        store,
+        dir,
+        Endpoints::for_base(&server.uri().parse().unwrap()),
+        ACCOUNT.into(),
+    ))
+}
+
+fn opts() -> ServerOptions {
+    ServerOptions {
+        adfs: AdfsOptions {
+            poll_interval: Duration::from_millis(50),
+            timeout: Duration::from_secs(10),
+            max_code_attempts: 3,
+        },
+        notify: false,
+        step_wait: Duration::from_secs(5),
+        wait: Duration::from_secs(10),
+    }
+}
+
+/// Connect `handler` to a fresh server over an in-memory pipe.
+async fn connect_with<H: rmcp::ClientHandler>(
+    manager: Result<Manager, String>,
+    opts: ServerOptions,
+    handler: H,
+) -> RunningService<RoleClient, H> {
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    let server = WhServer::new(manager, opts);
+    tokio::spawn(async move {
+        let running = server.serve(server_io).await.unwrap();
+        let _ = running.waiting().await;
+    });
+    handler.serve(client_io).await.unwrap()
+}
+
+/// A client without elicitation, connected to a fresh server.
+async fn connect(manager: Result<Manager, String>) -> RunningService<RoleClient, ()> {
+    connect_with(manager, opts(), ()).await
+}
+
+fn no_account() -> Result<Manager, String> {
+    Err(wh_mcp::server::NO_ACCOUNT.to_owned())
+}
+
+async fn call<H: rmcp::ClientHandler>(
+    client: &RunningService<RoleClient, H>,
+    tool: &str,
+    args: Value,
+) -> CallToolResult {
+    let mut params = CallToolRequestParams::new(tool.to_owned());
+    if let Value::Object(map) = args {
+        params = params.with_arguments(map);
+    }
+    client.call_tool(params).await.unwrap()
+}
+
+fn structured(result: &CallToolResult) -> &Value {
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    result
+        .structured_content
+        .as_ref()
+        .expect("structured content")
+}
+
+#[tokio::test]
+async fn lists_the_session_tools_with_annotations_and_schemas() {
+    let client = connect(no_account()).await;
+    let info = client.peer_info().unwrap();
+    assert_eq!(
+        info.server_info.as_ref().map(|s| s.name.as_str()),
+        Some("windesheim-mcp")
+    );
+    assert!(
+        info.instructions.as_deref().unwrap().contains("login_wait"),
+        "{info:?}"
+    );
+
+    let tools = client.list_all_tools().await.unwrap();
+    let mut names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["login", "login_code", "login_wait", "logout", "status"]
+    );
+    for tool in &tools {
+        let schema = tool
+            .output_schema
+            .as_ref()
+            .unwrap_or_else(|| panic!("{} has no outputSchema", tool.name));
+        assert_eq!(schema.get("type"), Some(&json!("object")), "{}", tool.name);
+    }
+    let ann = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t.name == name)
+            .and_then(|t| t.annotations.clone())
+            .unwrap_or_else(|| panic!("{name} has no annotations"))
+    };
+    assert_eq!(ann("status").read_only_hint, Some(true));
+    assert_eq!(ann("login_wait").read_only_hint, Some(true));
+    assert_eq!(ann("login").read_only_hint, Some(false));
+    assert_eq!(ann("login").open_world_hint, Some(true));
+    assert_eq!(ann("login_code").read_only_hint, Some(false));
+    assert_eq!(ann("logout").read_only_hint, Some(false));
+    assert_eq!(ann("logout").destructive_hint, Some(false));
+    let login_code = tools.iter().find(|t| t.name == "login_code").unwrap();
+    let input = serde_json::to_value(&login_code.input_schema).unwrap();
+    assert_eq!(input["required"], json!(["code"]), "{input}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn without_an_account_tools_say_to_run_setup() {
+    let client = connect(no_account()).await;
+    let result = call(&client, "status", json!({})).await;
+    assert_eq!(result.is_error, Some(true));
+    let text = format!("{:?}", result.content);
+    assert!(text.contains("windesheim-mcp setup"), "{text}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn status_returns_structured_content() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/my/results"))
+        .respond_with(html("results".into()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/d2l/api/lp/1.43/users/whoami"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("{ Errors: [] }"))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = connect(manager(&server, dir.path())).await;
+    let result = call(&client, "status", json!({})).await;
+    let out = structured(&result);
+    assert_eq!(out["account"], ACCOUNT);
+    assert_eq!(out["login_in_progress"], false);
+    assert_eq!(
+        out["sources"],
+        json!([
+            { "source": "ans", "state": "active", "message": null },
+            { "source": "brightspace", "state": "login_required", "message": null },
+            { "source": "mijn", "state": "login_required", "message": null },
+        ])
+    );
+    client.cancel().await.unwrap();
+}
+
+/// Ans login through ADFS: password, method choice, then `mfa_page`.
+async fn mount_login(server: &MockServer, mfa_page: &str) {
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/saml/surf/index"))
+        .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ"))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("adfs_login.html", &base)))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Password=pw"))
+        .respond_with(html(fixture("adfs_method_choice.html", &base)))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("AuthMethod=AzureMfaAuthentication"))
+        .and(body_string_contains("UserName="))
+        .respond_with(html(fixture(mfa_page, &base)))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/surf/consume"))
+        .respond_with(redirect("/"))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(html("ans".into()))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn login_surfaces_the_number_and_login_wait_finishes() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_login(&server, "adfs_mfa_number.html").await;
+    // the push is approved after 10 polls (about half a second)
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context=CTX-REDACTED"))
+        .respond_with(html(fixture("adfs_mfa_number.html", &base)))
+        .up_to_n_times(10)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context=CTX-REDACTED"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = connect(manager(&server, dir.path())).await;
+
+    let result = call(&client, "login", json!({})).await;
+    let out = structured(&result);
+    assert_eq!(out["state"], "approve_number", "{out}");
+    assert_eq!(out["number"], "79");
+    assert!(
+        out["message"].as_str().unwrap().contains("enter 79"),
+        "{out}"
+    );
+
+    // while the login waits, status says so instead of blocking
+    let status = call(&client, "status", json!({})).await;
+    assert_eq!(structured(&status)["login_in_progress"], true);
+
+    let result = call(&client, "login_wait", json!({})).await;
+    let out = structured(&result);
+    assert_eq!(out["state"], "done", "{out}");
+    assert_eq!(
+        out["sources"][0],
+        json!({ "source": "ans", "state": "active", "message": null })
+    );
+    // Brightspace and Entra are not mocked: their errors are reported per source
+    assert_eq!(out["sources"][1]["state"], "error");
+
+    // a second login_wait reports the finished login again
+    let again = call(&client, "login_wait", json!({})).await;
+    assert_eq!(structured(&again)["state"], "done");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn login_asks_for_a_code_and_login_code_completes_it() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_login(&server, "adfs_mfa_sms.html").await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("VerificationCode=123456"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = connect(manager(&server, dir.path())).await;
+
+    // the test client has no elicitation: the code comes through `login_code`
+    let result = call(&client, "login", json!({})).await;
+    let out = structured(&result);
+    assert_eq!(out["state"], "code_required", "{out}");
+    assert!(
+        out["instructions"]
+            .as_str()
+            .unwrap()
+            .starts_with("We hebben een sms-bericht"),
+        "{out}"
+    );
+    let wait = call(&client, "login_wait", json!({})).await;
+    assert_eq!(structured(&wait)["state"], "code_required");
+
+    let result = call(&client, "login_code", json!({ "code": "123 456" })).await;
+    let out = structured(&result);
+    assert_eq!(out["state"], "done", "{out}");
+    assert_eq!(out["sources"][0]["state"], "active");
+
+    // no login is waiting for a code any more
+    let late = call(&client, "login_code", json!({ "code": "000000" })).await;
+    assert_eq!(late.is_error, Some(true));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn login_wait_without_a_login_is_idle_and_logout_removes_the_session() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("session.bin"), b"x").unwrap();
+    let client = connect(manager(&server, dir.path())).await;
+    let wait = call(&client, "login_wait", json!({})).await;
+    assert_eq!(structured(&wait)["state"], "idle");
+    let out = call(&client, "logout", json!({})).await;
+    assert_eq!(structured(&out)["session_removed"], true);
+    assert_eq!(structured(&out)["password_forgotten"], false);
+    assert!(!dir.path().join("session.bin").exists());
+    client.cancel().await.unwrap();
+}
+
+/// A client with form elicitation (protocol 2025-11-25, where servers may still ask): it answers
+/// every form with `code` and records the messages it was shown.
+#[derive(Clone, Default)]
+struct CodeClient {
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+    decline: bool,
+}
+
+impl rmcp::ClientHandler for CodeClient {
+    fn get_info(&self) -> rmcp::model::ClientConfig {
+        rmcp::model::InitializeRequestParams::new(
+            rmcp::model::ClientCapabilities::builder()
+                .enable_elicitation()
+                .build(),
+            rmcp::model::Implementation::new("code-client", "0.0.0"),
+        )
+        .with_protocol_version(rmcp::model::ProtocolVersion::V_2025_11_25)
+    }
+
+    async fn create_elicitation(
+        &self,
+        request: rmcp::model::ElicitRequestParams,
+        _context: rmcp::service::RequestContext<RoleClient>,
+    ) -> Result<rmcp::model::ElicitResult, rmcp::ErrorData> {
+        self.asked.lock().unwrap().push(format!("{request:?}"));
+        if self.decline {
+            return Ok(rmcp::model::ElicitResult::new(
+                rmcp::model::ElicitationAction::Decline,
+            ));
+        }
+        Ok(
+            rmcp::model::ElicitResult::new(rmcp::model::ElicitationAction::Accept)
+                .with_content(json!({ "code": "123456" })),
+        )
+    }
+}
+
+#[tokio::test]
+async fn login_elicits_the_code_when_the_client_can() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_login(&server, "adfs_mfa_sms.html").await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("VerificationCode=123456"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let handler = CodeClient::default();
+    let client = connect_with(manager(&server, dir.path()), opts(), handler.clone()).await;
+
+    let result = call(&client, "login", json!({})).await;
+    let out = structured(&result);
+    assert_eq!(out["state"], "done", "{out}");
+    assert_eq!(out["sources"][0]["state"], "active", "{out}");
+    let asked = handler.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].contains("We hebben een sms-bericht"), "{asked:?}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn declined_elicitation_falls_back_to_login_code() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_login(&server, "adfs_mfa_sms.html").await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("VerificationCode=123456"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let handler = CodeClient {
+        decline: true,
+        ..CodeClient::default()
+    };
+    let client = connect_with(manager(&server, dir.path()), opts(), handler.clone()).await;
+
+    let result = call(&client, "login", json!({})).await;
+    let out = structured(&result);
+    assert_eq!(out["state"], "code_required", "{out}");
+    assert!(
+        out["message"].as_str().unwrap().contains("login_code"),
+        "{out}"
+    );
+    assert_eq!(handler.asked.lock().unwrap().len(), 1);
+
+    let result = call(&client, "login_code", json!({ "code": "123456" })).await;
+    let out = structured(&result);
+    assert_eq!(out["state"], "done", "{out}");
+    assert_eq!(out["sources"][0]["state"], "active", "{out}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn login_wait_returns_at_once_for_a_step_nobody_has_seen() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    // the first request is slow, so `login` gives up waiting before the number is known
+    Mock::given(method("GET"))
+        .and(path("/saml/surf/index"))
+        .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ").set_delay(Duration::from_millis(600)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    mount_login(&server, "adfs_mfa_number.html").await;
+    // the push is never approved within the test
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context=CTX-REDACTED"))
+        .respond_with(html(fixture("adfs_mfa_number.html", &base)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = opts();
+    options.step_wait = Duration::from_millis(100);
+    options.wait = Duration::from_secs(30);
+    let client = connect_with(manager(&server, dir.path()), options, ()).await;
+
+    let result = call(&client, "login", json!({})).await;
+    assert_eq!(structured(&result)["state"], "working");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let started = std::time::Instant::now();
+    let result = call(&client, "login_wait", json!({})).await;
+    let out = structured(&result);
+    assert_eq!(out["state"], "approve_number", "{out}");
+    assert_eq!(out["number"], "79");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "login_wait blocked for {:?}",
+        started.elapsed()
+    );
+    client.cancel().await.unwrap();
+}
