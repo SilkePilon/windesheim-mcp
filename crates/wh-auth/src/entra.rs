@@ -11,7 +11,7 @@ use wh_http::{Http, Page, find_autopost, parse_forms};
 
 use crate::adfs::{self, MfaHandler, Mode};
 use crate::endpoints::{Endpoints, EntraClient, is_adfs};
-use crate::error::AuthError;
+use crate::error::{AuthError, site_changed};
 
 const MAX_STEPS: usize = 15;
 
@@ -170,10 +170,10 @@ pub async fn authorize<H: MfaHandler>(
                 ],
                 _ if matches!(mode, Mode::Silent) => return Err(AuthError::LoginRequired),
                 _ => {
-                    return Err(AuthError::SiteChanged {
-                        url: crate::error::safe_url(&page.url),
-                        detail: format!("unexpected Microsoft page {pgid}"),
-                    });
+                    return Err(site_changed(
+                        &page,
+                        format!("unexpected Microsoft page {pgid}"),
+                    ));
                 }
             };
             fields.push(("ctx".into(), cfg.ctx.unwrap_or_default()));
@@ -187,15 +187,9 @@ pub async fn authorize<H: MfaHandler>(
             page = http.follow_autoposts(page).await?;
             continue;
         }
-        return Err(AuthError::SiteChanged {
-            url: crate::error::safe_url(&page.url),
-            detail: "unrecognised Microsoft login page".into(),
-        });
+        return Err(site_changed(&page, "unrecognised Microsoft login page"));
     }
-    Err(AuthError::SiteChanged {
-        url: crate::error::safe_url(&page.url),
-        detail: "Microsoft login did not finish".into(),
-    })
+    Err(site_changed(&page, "Microsoft login did not finish"))
 }
 
 pub async fn refresh(

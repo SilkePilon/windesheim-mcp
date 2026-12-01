@@ -3,6 +3,7 @@
 
 pub mod adfs;
 pub mod adfs_page;
+pub mod dump;
 pub mod endpoints;
 pub mod entra;
 pub mod error;
@@ -10,6 +11,7 @@ pub mod sites;
 
 pub use adfs::{AdfsOptions, Credentials, MfaHandler, Mode, NoInteraction};
 pub use adfs_page::{AdfsPage, classify, mfa_complete};
+pub use dump::PageDump;
 pub use endpoints::{Endpoints, EntraClient, is_adfs};
 pub use entra::TokenSet;
 pub use error::AuthError;

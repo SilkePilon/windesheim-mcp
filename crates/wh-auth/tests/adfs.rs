@@ -652,3 +652,42 @@ async fn completion_answered_with_number_page_again_is_site_changed() {
     let (err, bodies) = completion_answered_with(page).await;
     assert_single_completion(&err, &bodies);
 }
+
+#[tokio::test]
+async fn unknown_page_is_site_changed_with_a_redacted_dump() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(
+            r#"<form id="somethingNew"><input name="Context" value="SECRET-CTX"></form><p>s1234567</p>"#
+                .into(),
+        ))
+        .mount(&server)
+        .await;
+    let http = Http::with_empty_jar().unwrap();
+    let (c, o, rec) = (creds(), fast(), Recorder::default());
+    let err = complete(
+        &http,
+        start(&server, &http).await,
+        &Mode::Interactive {
+            creds: &c,
+            handler: &rec,
+            opts: &o,
+        },
+    )
+    .await
+    .unwrap_err();
+    let AuthError::SiteChanged {
+        detail,
+        dump: Some(d),
+        ..
+    } = &err
+    else {
+        panic!("{err:?}")
+    };
+    assert_eq!(detail, "unrecognised ADFS page");
+    assert_eq!(d.url, format!("{}/adfs/ls/", server.uri()));
+    assert!(d.html.contains(r#"id="somethingNew""#), "{}", d.html);
+    assert!(!d.html.contains("SECRET-CTX") && !d.html.contains("s1234567"));
+    assert!(d.saved_to.is_none());
+}

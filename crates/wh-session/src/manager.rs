@@ -1,6 +1,6 @@
 //! The re-auth ladder (spec §6.3): current session → silent ADFS SSO → silent Entra → LoginRequired.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -103,6 +103,7 @@ impl std::fmt::Display for KeyStorage {
 
 pub struct SessionManager<S: SecretStore> {
     secrets: S,
+    state_dir: PathBuf,
     file: SessionFile,
     key_file: KeyFile,
     /// Set once `key()` had to fall back to the key file.
@@ -146,6 +147,7 @@ impl<S: SecretStore> SessionManager<S> {
     pub fn new(secrets: S, state_dir: &Path, ep: Endpoints, account: String) -> Self {
         Self {
             secrets,
+            state_dir: state_dir.to_path_buf(),
             file: SessionFile::new(state_dir),
             key_file: KeyFile::new(state_dir),
             key_file_used: AtomicBool::new(false),
@@ -164,6 +166,11 @@ impl<S: SecretStore> SessionManager<S> {
             Err(SessionError::Keychain(_)) => KeyStorage::KeyFile,
             _ => KeyStorage::Keychain,
         }
+    }
+
+    /// Save the redacted page of a `SiteChanged` error to the debug dir (see [`crate::debug`]).
+    fn dumped(&self, e: AuthError) -> AuthError {
+        crate::debug::save_error_dump(&self.state_dir, e)
     }
 
     pub fn account(&self) -> &str {
@@ -253,7 +260,8 @@ impl<S: SecretStore> SessionManager<S> {
                 opts,
             },
         )
-        .await;
+        .await
+        .map_err(|e| self.dumped(e));
         if ans.is_ok() {
             open.data.logged_in_at = Some(now());
         }
@@ -262,9 +270,12 @@ impl<S: SecretStore> SessionManager<S> {
         ans?;
 
         let silent = Mode::<NoInteraction>::Silent;
-        let bs = login_brightspace(&open.http, &self.ep, &silent).await;
-        let mijn =
-            entra::authorize(&open.http, &self.ep, &self.ep.mijn, &self.account, &silent).await;
+        let bs = login_brightspace(&open.http, &self.ep, &silent)
+            .await
+            .map_err(|e| self.dumped(e));
+        let mijn = entra::authorize(&open.http, &self.ep, &self.ep.mijn, &self.account, &silent)
+            .await
+            .map_err(|e| self.dumped(e));
         let mijn_state = match mijn {
             Ok(token) => {
                 open.data.mijn_token = Some(token);
@@ -298,17 +309,20 @@ impl<S: SecretStore> SessionManager<S> {
                 Ok(true) => Ok(()),
                 Ok(false) => login_ans(&open.http, &self.ep, &silent)
                     .await
-                    .map_err(login_required),
+                    .map_err(|e| login_required(self.dumped(e))),
                 Err(e) => Err(e),
             },
             Source::Brightspace => match self.probe_brightspace(&open.http).await {
                 Ok(true) => Ok(()),
                 Ok(false) => login_brightspace(&open.http, &self.ep, &silent)
                     .await
-                    .map_err(login_required),
+                    .map_err(|e| login_required(self.dumped(e))),
                 Err(e) => Err(e),
             },
-            Source::Mijn => self.ensure_mijn(&mut open).await.map_err(login_required),
+            Source::Mijn => self
+                .ensure_mijn(&mut open)
+                .await
+                .map_err(|e| login_required(self.dumped(e))),
         };
         // rotated cookies are kept whatever happened above
         self.persist(&mut open)?;

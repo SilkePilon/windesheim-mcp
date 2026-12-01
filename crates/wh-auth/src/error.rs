@@ -1,4 +1,6 @@
-use wh_http::HttpError;
+use wh_http::{HttpError, Page};
+
+use crate::dump::PageDump;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
@@ -20,8 +22,29 @@ pub enum AuthError {
     Entra(String),
     #[error("token request failed: {0}")]
     Token(String),
-    #[error("the login page changed unexpectedly at {url}: {detail}")]
-    SiteChanged { url: String, detail: String },
+    #[error("the login page changed unexpectedly at {url}: {detail}{}", saved_note(.dump))]
+    SiteChanged {
+        url: String,
+        detail: String,
+        /// The redacted page, written to the debug dir by the session layer.
+        dump: Option<Box<PageDump>>,
+    },
+}
+
+fn saved_note(dump: &Option<Box<PageDump>>) -> String {
+    match dump.as_ref().and_then(|d| d.saved_to.as_ref()) {
+        Some(path) => format!(" (redacted page saved to {})", path.display()),
+        None => String::new(),
+    }
+}
+
+/// `SiteChanged` for `page`, carrying a redacted copy of it.
+pub fn site_changed(page: &Page, detail: impl Into<String>) -> AuthError {
+    AuthError::SiteChanged {
+        url: safe_url(&page.url),
+        detail: detail.into(),
+        dump: Some(Box::new(PageDump::capture(page))),
+    }
 }
 
 impl From<reqwest::Error> for AuthError {
@@ -47,15 +70,44 @@ mod tests {
         assert_eq!(safe_url(&u), "https://sts.example.nl:444/adfs/ls/");
     }
 
+    fn page() -> Page {
+        Page {
+            url: "https://sts.example.nl/adfs/ls/?SAMLRequest=X"
+                .parse()
+                .unwrap(),
+            status: 200,
+            body: r#"<input name="Context" value="SECRET-CTX">"#.into(),
+        }
+    }
+
     #[test]
-    fn site_changed_display_has_no_query() {
-        let u: url::Url = "https://sts.example.nl/adfs/ls/?SAMLRequest=X"
-            .parse()
-            .unwrap();
-        let e = AuthError::SiteChanged {
-            url: safe_url(&u),
-            detail: "d".into(),
+    fn site_changed_display_has_no_query_and_no_page() {
+        let e = site_changed(&page(), "d");
+        let text = format!("{e} {e:?}");
+        assert!(!text.contains("SAMLRequest"), "{text}");
+        assert!(!text.contains("SECRET"), "{text}");
+        assert_eq!(
+            e.to_string(),
+            "the login page changed unexpectedly at https://sts.example.nl/adfs/ls/: d"
+        );
+    }
+
+    #[test]
+    fn site_changed_display_names_the_saved_dump() {
+        let AuthError::SiteChanged { url, detail, dump } = site_changed(&page(), "d") else {
+            unreachable!()
         };
-        assert!(!e.to_string().contains("SAMLRequest"));
+        let mut dump = dump.unwrap();
+        dump.saved_to = Some("/state/debug/login-1.html".into());
+        let e = AuthError::SiteChanged {
+            url,
+            detail,
+            dump: Some(dump),
+        };
+        assert!(
+            e.to_string()
+                .ends_with(": d (redacted page saved to /state/debug/login-1.html)"),
+            "{e}"
+        );
     }
 }

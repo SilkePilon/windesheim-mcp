@@ -1,5 +1,6 @@
 //! Credentials, the encrypted shared session, and the re-authentication ladder (spec §6).
 
+pub mod debug;
 pub mod error;
 pub mod manager;
 pub mod paths;

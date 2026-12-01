@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use wh_http::{Form, Http, Page};
 
 use crate::adfs_page::{AdfsPage, classify, mfa_complete};
-use crate::error::AuthError;
+use crate::error::{AuthError, site_changed};
 
 const MAX_STEPS: usize = 200;
 
@@ -140,12 +140,11 @@ pub async fn complete<H: MfaHandler>(
                 last_was_credentials = false;
                 if after_completion {
                     // one completion submit per MFA round; resubmitting would loop without pause
-                    return Err(AuthError::SiteChanged {
-                        url: crate::error::safe_url(&page.url),
-                        detail: "ADFS showed the 2FA number page again after the approved \
-                                 sign-in was submitted"
-                            .into(),
-                    });
+                    return Err(site_changed(
+                        &page,
+                        "ADFS showed the 2FA number page again after the approved sign-in \
+                         was submitted",
+                    ));
                 }
                 let mut base = from_poll
                     .then(|| mfa_form.take())
@@ -215,17 +214,14 @@ pub async fn complete<H: MfaHandler>(
                 });
             }
             AdfsPage::Unknown => {
-                return Err(AuthError::SiteChanged {
-                    url: crate::error::safe_url(&page.url),
-                    detail: "unrecognised ADFS page".into(),
-                });
+                return Err(site_changed(&page, "unrecognised ADFS page"));
             }
         }
     }
-    Err(AuthError::SiteChanged {
-        url: crate::error::safe_url(&page.url),
-        detail: format!("ADFS did not finish after {MAX_STEPS} steps"),
-    })
+    Err(site_changed(
+        &page,
+        format!("ADFS did not finish after {MAX_STEPS} steps"),
+    ))
 }
 
 /// Set this environment variable to print one line per login step to stderr.

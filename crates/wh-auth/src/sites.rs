@@ -5,17 +5,10 @@ use wh_http::{Http, Page};
 
 use crate::adfs::{self, MfaHandler, Mode};
 use crate::endpoints::{Endpoints, is_adfs};
-use crate::error::AuthError;
+use crate::error::{AuthError, site_changed};
 
 pub fn same_site(a: &Url, b: &Url) -> bool {
     a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
-}
-
-fn site_changed(page: &Page, detail: &str) -> AuthError {
-    AuthError::SiteChanged {
-        url: crate::error::safe_url(&page.url),
-        detail: detail.into(),
-    }
 }
 
 /// Follow SSO hand-offs; when ADFS shows a page, let [`adfs::complete`] handle it.

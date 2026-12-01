@@ -536,3 +536,54 @@ async fn status_without_sso_cookie_or_refresh_token_is_login_required() {
         ]
     );
 }
+
+#[tokio::test]
+async fn site_changed_during_silent_login_saves_a_redacted_dump() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/my/results"))
+        .respond_with(redirect("/users/sign_in"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/users/sign_in"))
+        .respond_with(html(
+            r#"<form><input name="authenticity_token" value="SECRET-TOKEN"></form><p>s1234567</p>"#
+                .into(),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/saml/surf/index"))
+        .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/surf/consume"))
+        .respond_with(redirect("/users/sign_in"))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let err = manager(&server, dir.path())
+        .ensure(Source::Ans)
+        .await
+        .unwrap_err();
+    let SessionError::Auth(wh_auth::AuthError::SiteChanged { dump: Some(d), .. }) = &err else {
+        panic!("{err:?}")
+    };
+    let saved = d.saved_to.clone().expect("dump saved");
+    assert!(saved.starts_with(dir.path().join("debug")), "{saved:?}");
+    assert!(err.to_string().contains("redacted page saved to"), "{err}");
+    let text = std::fs::read_to_string(&saved).unwrap();
+    assert!(text.contains("authenticity_token"), "{text}");
+    assert!(
+        !text.contains("SECRET-TOKEN") && !text.contains("s1234567"),
+        "{text}"
+    );
+}

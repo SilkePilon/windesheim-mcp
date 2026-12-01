@@ -18,6 +18,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "c
 reqwest_cookie_store = "0.10"
 cookie_store = "0.22"
 scraper = "0.29"
+regex = "1"
 url = { version = "2.5", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
