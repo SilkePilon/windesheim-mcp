@@ -137,7 +137,15 @@ impl LoginOutput {
             },
             Progress::Finished(Ok(sources)) => Self {
                 sources: sources.iter().map(SourceOut::from).collect(),
-                ..Self::new(LoginState::Done, "Logged in to Windesheim.")
+                ..Self::new(
+                    LoginState::Done,
+                    match problems(sources) {
+                        None => "Logged in to Windesheim; every source works.".to_owned(),
+                        Some(p) => {
+                            format!("Logged in to Windesheim, but not every source works: {p}")
+                        }
+                    },
+                )
             },
             Progress::Finished(Err(error)) => Self {
                 error: Some(error.clone()),
@@ -145,6 +153,29 @@ impl LoginOutput {
             },
         }
     }
+}
+
+/// The sources that need a login or failed, for a summary message; `None` when every source
+/// works or renews without 2FA.
+fn problems(sources: &[SourceStatus]) -> Option<String> {
+    let names = |want: fn(&SourceState) -> bool| {
+        sources
+            .iter()
+            .filter(|s| want(&s.state))
+            .map(|s| s.source.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let login = names(|s| *s == SourceState::LoginRequired);
+    let error = names(|s| matches!(s, SourceState::Error { .. }));
+    let mut parts = Vec::new();
+    if !login.is_empty() {
+        parts.push(format!("needs a login with 2FA: {login} (call `login`)"));
+    }
+    if !error.is_empty() {
+        parts.push(format!("error: {error} (see the source's `message`)"));
+    }
+    (!parts.is_empty()).then(|| format!("{}.", parts.join("; ")))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -160,19 +191,14 @@ pub struct StatusOutput {
 
 impl StatusOutput {
     pub fn from_status(status: &Status) -> Self {
-        let needs_login = status
-            .sources
-            .iter()
-            .any(|s| s.state == SourceState::LoginRequired);
         Self {
             account: status.account.clone(),
             logged_in_at: status.logged_in_at,
             login_in_progress: false,
             sources: status.sources.iter().map(SourceOut::from).collect(),
-            message: if needs_login {
-                "Some sources need a login with 2FA: call `login`.".into()
-            } else {
-                "Every source works or renews without 2FA.".into()
+            message: match problems(&status.sources) {
+                None => "Every source works or renews without 2FA.".into(),
+                Some(p) => format!("Not every source works: {p}"),
             },
         }
     }
@@ -243,5 +269,62 @@ mod tests {
 
         let json = serde_json::to_value(LoginOutput::idle()).unwrap();
         assert_eq!(json["state"], "idle");
+    }
+
+    fn src(source: Source, state: SourceState) -> SourceStatus {
+        SourceStatus { source, state }
+    }
+
+    fn err(message: &str) -> SourceState {
+        SourceState::Error {
+            message: message.into(),
+        }
+    }
+
+    fn status(sources: Vec<SourceStatus>) -> Status {
+        Status {
+            account: "a".into(),
+            logged_in_at: None,
+            sources,
+        }
+    }
+
+    #[test]
+    fn summaries_name_the_sources_that_do_not_work() {
+        let fine = vec![
+            src(Source::Ans, SourceState::Active),
+            src(Source::Brightspace, SourceState::Renewable),
+            src(Source::Mijn, SourceState::Active),
+        ];
+        let msg = StatusOutput::from_status(&status(fine.clone())).message;
+        assert_eq!(msg, "Every source works or renews without 2FA.");
+        let msg = LoginOutput::from_progress(&Progress::Finished(Ok(fine))).message;
+        assert_eq!(msg, "Logged in to Windesheim; every source works.");
+
+        let mixed = vec![
+            src(Source::Ans, SourceState::Active),
+            src(Source::Brightspace, err("boom")),
+            src(Source::Mijn, SourceState::LoginRequired),
+        ];
+        let msg = StatusOutput::from_status(&status(mixed.clone())).message;
+        assert!(!msg.contains("Every source works"), "{msg}");
+        assert!(msg.contains("login with 2FA: mijn"), "{msg}");
+        assert!(msg.contains("error: brightspace"), "{msg}");
+        assert!(msg.contains("`login`"), "{msg}");
+
+        let msg = LoginOutput::from_progress(&Progress::Finished(Ok(mixed))).message;
+        assert!(msg.contains("not every source works"), "{msg}");
+        assert!(msg.contains("error: brightspace"), "{msg}");
+        assert!(msg.contains("login with 2FA: mijn"), "{msg}");
+
+        // only errors: no advice to log in again
+        let errors = vec![
+            src(Source::Ans, SourceState::Active),
+            src(Source::Brightspace, err("x")),
+            src(Source::Mijn, err("y")),
+        ];
+        let msg = StatusOutput::from_status(&status(errors)).message;
+        assert!(msg.contains("error: brightspace, mijn"), "{msg}");
+        assert!(!msg.contains("login with 2FA"), "{msg}");
     }
 }
