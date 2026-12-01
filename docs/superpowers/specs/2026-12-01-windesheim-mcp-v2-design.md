@@ -200,6 +200,10 @@ which key storage is in use.
 - Contents: cookie jar (ADFS, SURFconext, Ans, Brightspace, Microsoft), Entra tokens, timestamps, version.
 - `fd-lock` around read-modify-write. Ans requests hold the lock for the request and save the rotated cookie
   immediately, so several server processes share one Ans session.
+- In front of the lock file, each process has an in-process FIFO queue (a tokio mutex, no timeout): parallel tool
+  calls of one server wait their turn instead of polling the file lock and timing out. The 30 s lock-file wait
+  (`LockTimeout`: "the session is busy in another windesheim-mcp process") only applies between processes. The
+  session key is read, or created on first run, under the same lock.
 
 ### 6.3 Re-auth ladder
 
@@ -208,7 +212,21 @@ which key storage is in use.
 3. Silent Entra re-auth via the persistent Microsoft cookie for mijn.windesheim.
 4. Otherwise return `login_required` telling the agent to call `login`.
 
-Ans logins happen only when needed; when a login ends the browser's Ans session, the tool says so.
+Ans logins happen only when needed; when a login ends the browser's Ans session, the tool says so. The `login`
+tool therefore returns `already_logged_in` (without a new login) while every source works or renews without 2FA,
+unless it is called with `force: true`.
+
+One 2FA round per login: a second Entra `ConvergedTFA` page in the same authorize is `site_changed` (with a
+dump), never a second BeginAuth (a second push to the student).
+
+### 6.3.1 Verification codes over MCP
+
+- Clients on protocol 2025-11-25 with form elicitation get a code form from `login` (capped at 50 s, then
+  `code_required`). This is deliberate: the one-time code goes from the student straight to the server instead of
+  through the model. The MCP spec forbids form mode for sensitive information; a short-lived OTP is borderline
+  (useless after a minute, never the password), and the alternative routes it through the model's context.
+- Clients without elicitation, and every 2026-07-28 client (no server-to-client requests; rmcp refuses them),
+  get `code_required` and send the code with `login_code`. An in-process test pins this for 2026-07-28.
 
 ### 6.4 CLI mirror
 
@@ -271,6 +289,9 @@ Each phase gets its own implementation plan.
   browser's Ans session (§6.3).
 - Phase 2, first task: separate `login.lock` for the interactive login, so tool calls fail fast with "login in
   progress" (and the 2FA hint) instead of waiting 30 s on the session lock while a login waits for approval.
+- Phase 2a review (2026-12-01): in-process FIFO queue before the session lock file (§6.2); OTP by form elicitation
+  kept on purpose, 2026-07-28 clients use `login_code` (§6.3.1); one Entra 2FA round per login (§6.3). Open: an
+  MRTR (`InputRequiredResult`) code prompt for 2026-07-28 clients once clients support it.
 
 - Read probe with the v2 session (2026-12-01, GET/GraphQL only), findings for phases 2–4:
   - Ans: assignments, `/my/results`, `/my/schedule`, `/results/{id}` with grading pages and files, and
