@@ -3084,6 +3084,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "url",
  "wh-auth",
  "wh-http",
  "wiremock",

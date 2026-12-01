@@ -9,7 +9,8 @@ pub mod store;
 
 pub use error::SessionError;
 pub use manager::{
-    KeyStorage, SessionManager, Source, SourceState, SourceStatus, Status, password_from,
+    KeyStorage, Renewal, SessionManager, Site, Source, SourceState, SourceStatus, Status,
+    password_from,
 };
 pub use paths::{Config, Paths, normalize_account};
 pub use secrets::{KeyringStore, MemoryStore, SESSION_KEY, SecretStore, password_key};

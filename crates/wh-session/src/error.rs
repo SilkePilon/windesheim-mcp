@@ -24,6 +24,10 @@ pub enum SessionError {
     #[error("login required: run `windesheim-mcp login` (or call the `login` tool)")]
     LoginRequired,
     #[error(
+        "the site ended the session and a silent re-login did not help; run `windesheim-mcp login` (or call the `login` tool)"
+    )]
+    SignedOut,
+    #[error(
         "another windesheim-mcp process is busy with the session (a login may be waiting for your 2FA approval); try again shortly (lock file: {0})"
     )]
     LockTimeout(String),

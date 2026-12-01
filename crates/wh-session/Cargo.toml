@@ -12,6 +12,7 @@ live = []
 [dependencies]
 wh-http.workspace = true
 wh-auth.workspace = true
+url.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -22,6 +23,7 @@ rand.workspace = true
 directories.workspace = true
 
 [dev-dependencies]
+url.workspace = true
 serde_json.workspace = true
 wiremock.workspace = true
 tempfile.workspace = true

@@ -7,8 +7,10 @@ use std::time::Duration;
 use serde::Serialize;
 use wh_auth::entra::{self, TokenSet, now};
 use wh_auth::sites::{login_ans, login_brightspace, same_site};
-use wh_auth::{AdfsOptions, AuthError, Credentials, Endpoints, MfaHandler, Mode, NoInteraction};
-use wh_http::{Http, jar_from_json, jar_to_json};
+use wh_auth::{
+    AdfsOptions, AuthError, Credentials, Endpoints, MfaHandler, Mode, NoInteraction, is_adfs,
+};
+use wh_http::{Http, Page, jar_from_json, jar_to_json};
 
 use crate::error::SessionError;
 use crate::secrets::{SESSION_KEY, SecretStore, password_key};
@@ -80,6 +82,57 @@ pub struct Status {
     pub account: String,
     pub logged_in_at: Option<u64>,
     pub sources: Vec<SourceStatus>,
+}
+
+/// How [`SessionManager::with_session`] got a working session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Renewal {
+    /// The stored session worked.
+    None,
+    /// Renewed without 2FA (ADFS SSO for Brightspace, refresh token or SSO for mijn).
+    Silent,
+    /// Ans was logged in again without 2FA. Ans allows one session per user, so this ended the
+    /// student's Ans session in the browser (spec §6.3): tools should say so.
+    SilentAnsRelogin,
+}
+
+/// What the closure of [`SessionManager::with_session`] works with: a client on the session's
+/// cookie jar (every cookie it receives is saved afterwards) and, for mijn, the access token.
+#[derive(Clone)]
+pub struct Site {
+    pub source: Source,
+    pub http: Http,
+    /// A valid mijn.windesheim access token (only for [`Source::Mijn`]).
+    pub mijn_token: Option<TokenSet>,
+    ep: Endpoints,
+}
+
+impl Site {
+    pub fn endpoints(&self) -> &Endpoints {
+        &self.ep
+    }
+
+    /// Whether `page` shows that the site's own session is gone, so that a silent re-login and
+    /// one retry can help: HTTP 401 anywhere; Ans redirecting to `/users/sign_in`; Brightspace
+    /// redirecting to `/d2l/login` or to ADFS. The closure then returns
+    /// [`SessionError::SignedOut`].
+    pub fn signed_out(&self, page: &Page) -> bool {
+        if page.status == 401 {
+            return true;
+        }
+        match self.source {
+            Source::Ans => {
+                same_site(&page.url, &self.ep.ans) && page.url.path().starts_with("/users/sign_in")
+            }
+            Source::Brightspace => {
+                is_adfs(&page.url)
+                    || (same_site(&page.url, &self.ep.brightspace)
+                        && page.url.path().starts_with("/d2l/login"))
+            }
+            Source::Mijn => false,
+        }
+    }
 }
 
 /// Where the session file's encryption key is kept.
@@ -298,6 +351,101 @@ impl<S: SecretStore> SessionManager<S> {
         ])
     }
 
+    /// Run `f` against `source` while holding the session lock (spec §10, phase 2): make sure the
+    /// source has a session (silently), call `f`; when `f` returns [`SessionError::SignedOut`],
+    /// re-authenticate silently once and call it again. The cookie jar is saved afterwards in
+    /// every case (Ans rotates its session cookie on every response). Returns `f`'s value and how
+    /// the session was obtained.
+    ///
+    /// `f` is called at most twice, so it takes captured data by reference
+    /// (`let url = &url; m.with_session(src, move |site| async move { site.http.get(url).await ... })`).
+    pub async fn with_session<T, F, Fut>(
+        &self,
+        source: Source,
+        mut f: F,
+    ) -> Result<(T, Renewal), SessionError>
+    where
+        F: FnMut(Site) -> Fut,
+        Fut: Future<Output = Result<T, SessionError>>,
+    {
+        let mut open = self.open().await?;
+        let result = self.run_with(&mut open, source, &mut f).await;
+        self.persist(&mut open)?;
+        result
+    }
+
+    async fn run_with<T, F, Fut>(
+        &self,
+        open: &mut Open,
+        source: Source,
+        f: &mut F,
+    ) -> Result<(T, Renewal), SessionError>
+    where
+        F: FnMut(Site) -> Fut,
+        Fut: Future<Output = Result<T, SessionError>>,
+    {
+        let renewal = self.prepare(open, source).await?;
+        match f(self.site(open, source)).await {
+            // only worth one silent renewal, and only if none happened just now
+            Err(SessionError::SignedOut) if renewal == Renewal::None => {
+                let renewal = self.renew(open, source).await?;
+                let value = f(self.site(open, source)).await?;
+                Ok((value, renewal))
+            }
+            other => Ok((other?, renewal)),
+        }
+    }
+
+    fn site(&self, open: &Open, source: Source) -> Site {
+        Site {
+            source,
+            http: open.http.clone(),
+            mijn_token: match source {
+                Source::Mijn => open.data.mijn_token.clone(),
+                _ => None,
+            },
+            ep: self.ep.clone(),
+        }
+    }
+
+    /// Cheap check before the first request: mijn needs a valid token; Ans and Brightspace need
+    /// any cookie for their host (whether it still works shows in the response).
+    async fn prepare(&self, open: &mut Open, source: Source) -> Result<Renewal, SessionError> {
+        let ready = match source {
+            Source::Mijn => open
+                .data
+                .mijn_token
+                .as_ref()
+                .is_some_and(|t| t.valid_for(TOKEN_MARGIN_SECS)),
+            Source::Ans => self.has_cookies(&open.http, &self.ep.ans),
+            Source::Brightspace => self.has_cookies(&open.http, &self.ep.brightspace),
+        };
+        if ready {
+            Ok(Renewal::None)
+        } else {
+            self.renew(open, source).await
+        }
+    }
+
+    /// Re-authenticate `source` without 2FA, or `LoginRequired`.
+    async fn renew(&self, open: &mut Open, source: Source) -> Result<Renewal, SessionError> {
+        let silent = Mode::<NoInteraction>::Silent;
+        let result = match source {
+            Source::Ans => login_ans(&open.http, &self.ep, &silent)
+                .await
+                .map(|()| Renewal::SilentAnsRelogin),
+            Source::Brightspace => login_brightspace(&open.http, &self.ep, &silent)
+                .await
+                .map(|()| Renewal::Silent),
+            Source::Mijn => self.ensure_mijn(open, true).await.map(|()| Renewal::Silent),
+        };
+        result.map_err(|e| login_required(self.dumped(e)))
+    }
+
+    fn has_cookies(&self, http: &Http, site: &url::Url) -> bool {
+        wh_http::cookie_names(http.cookies(), site).is_ok_and(|names| !names.is_empty())
+    }
+
     /// Make sure `source` has a working session, re-authenticating silently when possible.
     pub async fn ensure(&self, source: Source) -> Result<(), SessionError> {
         let mut open = self.open().await?;
@@ -318,7 +466,7 @@ impl<S: SecretStore> SessionManager<S> {
                 Err(e) => Err(e),
             },
             Source::Mijn => self
-                .ensure_mijn(&mut open)
+                .ensure_mijn(&mut open, false)
                 .await
                 .map_err(|e| login_required(self.dumped(e))),
         };
@@ -327,12 +475,15 @@ impl<S: SecretStore> SessionManager<S> {
         result
     }
 
-    async fn ensure_mijn(&self, open: &mut Open) -> Result<(), AuthError> {
-        if open
-            .data
-            .mijn_token
-            .as_ref()
-            .is_some_and(|t| t.valid_for(TOKEN_MARGIN_SECS))
+    /// A valid mijn token: kept when still valid (unless `force`), else refreshed, else a silent
+    /// authorize on the ADFS session.
+    async fn ensure_mijn(&self, open: &mut Open, force: bool) -> Result<(), AuthError> {
+        if !force
+            && open
+                .data
+                .mijn_token
+                .as_ref()
+                .is_some_and(|t| t.valid_for(TOKEN_MARGIN_SECS))
         {
             return Ok(());
         }
@@ -453,6 +604,41 @@ mod tests {
 
     fn keychain_down() -> Result<Option<Vec<u8>>, SessionError> {
         Err(SessionError::Keychain("no secret service".into()))
+    }
+
+    fn site(source: Source) -> Site {
+        Site {
+            source,
+            http: Http::with_empty_jar().unwrap(),
+            mijn_token: None,
+            ep: Endpoints::for_base(&"https://site.example/".parse().unwrap()),
+        }
+    }
+
+    fn page(url: &str, status: u16) -> Page {
+        Page {
+            url: url.parse().unwrap(),
+            status,
+            body: String::new(),
+        }
+    }
+
+    #[test]
+    fn signed_out_pages() {
+        let ans = site(Source::Ans);
+        assert!(ans.signed_out(&page("https://site.example/users/sign_in", 200)));
+        assert!(ans.signed_out(&page("https://site.example/x", 401)));
+        assert!(!ans.signed_out(&page("https://site.example/my/results", 200)));
+        assert!(!ans.signed_out(&page("https://site.example/x", 403)));
+        let bs = site(Source::Brightspace);
+        assert!(bs.signed_out(&page("https://site.example/d2l/login?x=1", 200)));
+        assert!(bs.signed_out(&page("https://sts.example/adfs/ls/", 200)));
+        // a course without a grades tool answers 403: not a lost session
+        assert!(!bs.signed_out(&page("https://site.example/d2l/api/le/1.0/1/grades", 403)));
+        let mijn = site(Source::Mijn);
+        assert!(mijn.signed_out(&page("https://api.example/graphql", 401)));
+        assert!(!mijn.signed_out(&page("https://api.example/graphql", 200)));
+        assert_eq!(mijn.endpoints().ans.as_str(), "https://site.example/");
     }
 
     #[test]

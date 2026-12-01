@@ -639,3 +639,213 @@ async fn login_answers_entra_2fa_for_mijn() {
     assert_eq!(report[2].source, Source::Mijn);
     assert_eq!(report[2].state, SourceState::Active);
 }
+
+/// The stored session's cookie jar, decrypted with the test key.
+fn saved_cookies(dir: &std::path::Path) -> String {
+    wh_session::SessionFile::new(dir)
+        .load(&KEY)
+        .unwrap()
+        .cookies
+}
+
+/// GET `/api/thing` on the source; `SignedOut` when the site says so.
+async fn fetch_thing(site: wh_session::Site, url: &url::Url) -> Result<String, SessionError> {
+    let page = site.http.get(url).await?;
+    if site.signed_out(&page) {
+        return Err(SessionError::SignedOut);
+    }
+    Ok(page.body)
+}
+
+fn thing_url(server: &MockServer) -> url::Url {
+    format!("{}/api/thing", server.uri()).parse().unwrap()
+}
+
+#[tokio::test]
+async fn with_session_uses_the_stored_session_and_saves_rotated_cookies() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/thing"))
+        .respond_with(html("data".into()).insert_header("set-cookie", "ans_session=new; Path=/"))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_session(&server, dir.path(), &["ans_session=old; Path=/"], None);
+    let url = thing_url(&server);
+    let url = &url;
+    let (body, renewal) = m
+        .with_session(Source::Ans, move |site| fetch_thing(site, url))
+        .await
+        .unwrap();
+    assert_eq!(body, "data");
+    assert_eq!(renewal, wh_session::Renewal::None);
+    let cookies = saved_cookies(dir.path());
+    assert!(
+        cookies.contains("new") && !cookies.contains("old"),
+        "{cookies}"
+    );
+    let reqs = server.received_requests().await.unwrap();
+    assert!(
+        reqs.iter().all(|r| r.url.path() == "/api/thing"),
+        "{reqs:?}"
+    );
+}
+
+/// Ans signs us out: `/api/thing` redirects to the sign-in page `signed_out_times` times.
+async fn ans_signed_out(server: &MockServer, signed_out_times: u64) {
+    Mock::given(method("GET"))
+        .and(path("/api/thing"))
+        .respond_with(redirect("/users/sign_in"))
+        .up_to_n_times(signed_out_times)
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/thing"))
+        .respond_with(html("fresh".into()))
+        .with_priority(2)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/users/sign_in"))
+        .respond_with(html("sign in".into()))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/saml/surf/index"))
+        .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ"))
+        .mount(server)
+        .await;
+}
+
+async fn adfs_sso(server: &MockServer) {
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/surf/consume"))
+        .respond_with(redirect("/"))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(html("ans".into()))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn with_session_relogs_silently_once_when_signed_out() {
+    let server = MockServer::start().await;
+    ans_signed_out(&server, 1).await;
+    adfs_sso(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_session(&server, dir.path(), &["ans_session=old; Path=/"], None);
+    let url = thing_url(&server);
+    let url = &url;
+    let (body, renewal) = m
+        .with_session(Source::Ans, move |site| fetch_thing(site, url))
+        .await
+        .unwrap();
+    assert_eq!(body, "fresh");
+    assert_eq!(renewal, wh_session::Renewal::SilentAnsRelogin);
+    let reqs = server.received_requests().await.unwrap();
+    let things = reqs.iter().filter(|r| r.url.path() == "/api/thing").count();
+    assert_eq!(things, 2);
+}
+
+#[tokio::test]
+async fn with_session_retries_only_once() {
+    let server = MockServer::start().await;
+    ans_signed_out(&server, 5).await;
+    adfs_sso(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_session(&server, dir.path(), &["ans_session=old; Path=/"], None);
+    let url = thing_url(&server);
+    let url = &url;
+    let err = m
+        .with_session(Source::Ans, move |site| fetch_thing(site, url))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SessionError::SignedOut), "{err:?}");
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(
+        reqs.iter().filter(|r| r.url.path() == "/api/thing").count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn with_session_without_sso_is_login_required_and_still_saves() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    ans_signed_out(&server, 5).await;
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("adfs_login.html", &base)))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_session(&server, dir.path(), &["ans_session=old; Path=/"], None);
+    std::fs::remove_file(dir.path().join("session.bin")).unwrap();
+    let url = thing_url(&server);
+    let url = &url;
+    let err = m
+        .with_session(Source::Ans, move |site| fetch_thing(site, url))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SessionError::LoginRequired), "{err:?}");
+    assert!(dir.path().join("session.bin").exists());
+}
+
+#[tokio::test]
+async fn with_session_saves_cookies_when_the_closure_fails() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/thing"))
+        .respond_with(html("data".into()).insert_header("set-cookie", "ans_session=new; Path=/"))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_session(&server, dir.path(), &["ans_session=old; Path=/"], None);
+    let url = thing_url(&server);
+    let url = &url;
+    let err = m
+        .with_session(Source::Ans, move |site| async move {
+            site.http.get(url).await?;
+            Err::<(), _>(SessionError::Config("parse failed".into()))
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SessionError::Config(ref m) if m == "parse failed"));
+    assert!(saved_cookies(dir.path()).contains("new"));
+}
+
+#[tokio::test]
+async fn with_session_refreshes_an_expired_mijn_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/tenant/oauth2/v2.0/token"))
+        .and(body_string_contains("refresh_token=rt"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "AT-NEW", "expires_in": 3600, "scope": "s"
+        })))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_session(&server, dir.path(), &[], Some(expired_token(Some("rt"))));
+    let (token, renewal) = m
+        .with_session(Source::Mijn, |site| async move {
+            Ok(site.mijn_token.map(|t| t.access_token))
+        })
+        .await
+        .unwrap();
+    assert_eq!(token.as_deref(), Some("AT-NEW"));
+    assert_eq!(renewal, wh_session::Renewal::Silent);
+    // the new token is stored
+    let data = wh_session::SessionFile::new(dir.path()).load(&KEY).unwrap();
+    assert_eq!(data.mijn_token.unwrap().access_token, "AT-NEW");
+}
