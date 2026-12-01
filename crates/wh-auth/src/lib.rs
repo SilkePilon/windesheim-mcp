@@ -5,6 +5,7 @@ pub mod adfs;
 pub mod adfs_page;
 pub mod endpoints;
 pub mod error;
+pub mod sites;
 
 pub use adfs::{AdfsOptions, Credentials, MfaHandler, Mode, NoInteraction};
 pub use adfs_page::{AdfsPage, classify};
