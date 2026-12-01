@@ -150,6 +150,16 @@ pub fn jar_to_json(jar: &CookieJar) -> Result<String, HttpError> {
     String::from_utf8(buf).map_err(|e| HttpError::Cookies(e.to_string()))
 }
 
+/// Names of the (unexpired) cookies the jar would send to `url`.
+pub fn cookie_names(jar: &CookieJar, url: &Url) -> Result<Vec<String>, HttpError> {
+    let store = jar.lock().map_err(|e| HttpError::Cookies(e.to_string()))?;
+    Ok(store
+        .matches(url)
+        .into_iter()
+        .map(|c| c.name().to_owned())
+        .collect())
+}
+
 pub fn jar_from_json(json: &str) -> Result<CookieJar, HttpError> {
     let store = if json.trim().is_empty() {
         CookieStore::default()
@@ -163,6 +173,20 @@ pub fn jar_from_json(json: &str) -> Result<CookieJar, HttpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cookie_names_lists_cookies_sent_to_a_url() {
+        let jar = jar_from_json("").unwrap();
+        let adfs: Url = "https://sts.example/adfs/ls/".parse().unwrap();
+        let other: Url = "https://ans.example/".parse().unwrap();
+        jar.lock()
+            .unwrap()
+            .parse("MSISAuth=a; Path=/adfs", &adfs)
+            .unwrap();
+        jar.lock().unwrap().parse("ans=b; Path=/", &other).unwrap();
+        assert_eq!(cookie_names(&jar, &adfs).unwrap(), vec!["MSISAuth"]);
+        assert_eq!(cookie_names(&jar, &other).unwrap(), vec!["ans"]);
+    }
 
     #[test]
     fn page_debug_hides_body_and_query() {

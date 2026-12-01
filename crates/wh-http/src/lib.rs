@@ -4,6 +4,7 @@ pub mod client;
 pub mod forms;
 
 pub use client::{
-    CookieJar, Http, HttpError, Page, USER_AGENT, jar_from_json, jar_to_json, safe_url,
+    CookieJar, Http, HttpError, Page, USER_AGENT, cookie_names, jar_from_json, jar_to_json,
+    safe_url,
 };
 pub use forms::{AUTOPOST_FIELDS, Form, find_autopost, parse_forms, text_of};

@@ -117,12 +117,19 @@ mod tests {
                 state: SourceState::Active,
             },
             SourceStatus {
+                source: Source::Brightspace,
+                state: SourceState::Renewable,
+            },
+            SourceStatus {
                 source: Source::Mijn,
                 state: SourceState::Error {
                     message: "boom".into(),
                 },
             },
         ]);
-        assert_eq!(out, "  ans           active\n  mijn          error: boom\n");
+        assert_eq!(
+            out,
+            "  ans           active\n  brightspace   renews automatically\n  mijn          error: boom\n"
+        );
     }
 }

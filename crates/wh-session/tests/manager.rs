@@ -428,3 +428,111 @@ fn key_storage_describes_itself() {
         "key file (no keychain available)"
     );
 }
+
+const KEY: [u8; 32] = [9; 32];
+
+/// A manager whose stored session has `cookies` (set on the ADFS host) and `mijn_token`.
+fn manager_with_session(
+    server: &MockServer,
+    dir: &std::path::Path,
+    adfs_cookies: &[&str],
+    mijn_token: Option<wh_auth::TokenSet>,
+) -> SessionManager<MemoryStore> {
+    let ep = Endpoints::for_base(&server.uri().parse().unwrap());
+    let jar = wh_http::jar_from_json("").unwrap();
+    let adfs_url = ep.adfs.join("/adfs/ls/").unwrap();
+    for c in adfs_cookies {
+        jar.lock().unwrap().parse(c, &adfs_url).unwrap();
+    }
+    let data = wh_session::SessionData {
+        cookies: wh_http::jar_to_json(&jar).unwrap(),
+        mijn_token,
+        logged_in_at: Some(1),
+    };
+    wh_session::SessionFile::new(dir).save(&KEY, &data).unwrap();
+    let secrets = MemoryStore::default();
+    secrets.set(wh_session::SESSION_KEY, &KEY).unwrap();
+    SessionManager::new(secrets, dir, ep, ACCOUNT.into())
+}
+
+fn expired_token(refresh: Option<&str>) -> wh_auth::TokenSet {
+    wh_auth::TokenSet {
+        access_token: "at".into(),
+        refresh_token: refresh.map(str::to_owned),
+        expires_at: 1,
+        scope: "s".into(),
+    }
+}
+
+/// Ans and Brightspace both answer as if their own session is gone.
+async fn sites_logged_out() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/my/results"))
+        .respond_with(redirect("/users/sign_in"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/users/sign_in"))
+        .respond_with(html("sign in".into()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/d2l/api/lp/1.43/users/whoami"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("{ Errors: [] }"))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn states(st: &wh_session::Status) -> Vec<(Source, SourceState)> {
+    st.sources
+        .iter()
+        .map(|s| (s.source, s.state.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn status_reports_renewable_sessions() {
+    let server = sites_logged_out().await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_session(
+        &server,
+        dir.path(),
+        &["MSISAuth=sso; Path=/adfs", "MSISAuth1=sso2; Path=/adfs"],
+        Some(expired_token(Some("rt"))),
+    );
+    let st = m.status().await.unwrap();
+    assert_eq!(
+        states(&st),
+        vec![
+            (Source::Ans, SourceState::Renewable),
+            (Source::Brightspace, SourceState::Renewable),
+            (Source::Mijn, SourceState::Renewable),
+        ]
+    );
+    let json = serde_json::to_value(&st.sources[0]).unwrap();
+    assert_eq!(json["state"], "renewable");
+}
+
+#[tokio::test]
+async fn status_without_sso_cookie_or_refresh_token_is_login_required() {
+    let server = sites_logged_out().await;
+    let dir = tempfile::tempdir().unwrap();
+    // an ADFS cookie that is not the SSO session cookie does not count
+    let m = manager_with_session(
+        &server,
+        dir.path(),
+        &["MSISLoopDetectionCookie=x; Path=/adfs"],
+        Some(expired_token(None)),
+    );
+    let st = m.status().await.unwrap();
+    assert_eq!(
+        states(&st),
+        vec![
+            (Source::Ans, SourceState::LoginRequired),
+            (Source::Brightspace, SourceState::LoginRequired),
+            (Source::Mijn, SourceState::LoginRequired),
+        ]
+    );
+}

@@ -47,8 +47,13 @@ impl std::fmt::Display for Source {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SourceState {
     Active,
+    /// The site's own session is gone, but it renews without 2FA on the next request (ADFS SSO
+    /// session cookie, or a mijn refresh token).
+    Renewable,
     LoginRequired,
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 impl SourceState {
@@ -367,11 +372,25 @@ impl<S: SecretStore> SessionManager<S> {
         Ok(page.status == 200 && page.body.trim_start().starts_with('{'))
     }
 
-    /// Current state per source, without any login attempt.
+    /// Whether the jar holds an ADFS SSO session (`MSISAuth*` cookies on the ADFS host), with
+    /// which Ans and Brightspace log in again without 2FA.
+    fn has_adfs_sso(&self, http: &Http) -> bool {
+        self.ep
+            .adfs
+            .join("/adfs/ls/")
+            .ok()
+            .and_then(|u| wh_http::cookie_names(http.cookies(), &u).ok())
+            .is_some_and(|names| names.iter().any(|n| n.starts_with("MSISAuth")))
+    }
+
+    /// Current state per source, without any login attempt. A source whose own session is gone
+    /// but that renews silently on the next request is `Renewable`, not `LoginRequired`.
     pub async fn status(&self) -> Result<Status, SessionError> {
         let mut open = self.open().await?;
+        let sso = self.has_adfs_sso(&open.http);
         let state = |r: Result<bool, SessionError>| match r {
             Ok(true) => SourceState::Active,
+            Ok(false) if sso => SourceState::Renewable,
             Ok(false) => SourceState::LoginRequired,
             Err(e) => SourceState::Error {
                 message: e.to_string(),
@@ -379,15 +398,10 @@ impl<S: SecretStore> SessionManager<S> {
         };
         let ans = state(self.probe_ans(&open.http).await);
         let bs = state(self.probe_brightspace(&open.http).await);
-        let mijn = if open
-            .data
-            .mijn_token
-            .as_ref()
-            .is_some_and(|t| t.valid_for(0))
-        {
-            SourceState::Active
-        } else {
-            SourceState::LoginRequired
+        let mijn = match open.data.mijn_token.as_ref() {
+            Some(t) if t.valid_for(0) => SourceState::Active,
+            Some(t) if t.refresh_token.is_some() => SourceState::Renewable,
+            _ => SourceState::LoginRequired,
         };
         self.persist(&mut open)?;
         Ok(Status {

@@ -14,6 +14,8 @@ pub struct EntraClient {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoints {
+    /// The Windesheim ADFS host (sts.windesheim.nl); its `MSISAuth*` cookies are the SSO session.
+    pub adfs: Url,
     pub ans: Url,
     /// SURFconext single-sign-on URL for the Windesheim IdP, as Ans uses it.
     pub surf_idp: String,
@@ -30,6 +32,7 @@ fn url(s: &str) -> Url {
 impl Default for Endpoints {
     fn default() -> Self {
         Self {
+            adfs: url("https://sts.windesheim.nl/"),
             ans: url("https://ans.app/"),
             surf_idp: "https://engine.surfconext.nl/authentication/idp/single-sign-on/key:20230503/7c588283e83a906442b0591b722db36b".into(),
             brightspace: url("https://leren.windesheim.nl/"),
@@ -50,6 +53,7 @@ impl Endpoints {
     pub fn for_base(base: &Url) -> Self {
         let join = |p: &str| base.join(p).unwrap_or_else(|e| panic!("join {p}: {e}"));
         Self {
+            adfs: base.clone(),
             ans: base.clone(),
             surf_idp: join("/surf/sso").to_string(),
             brightspace: base.clone(),

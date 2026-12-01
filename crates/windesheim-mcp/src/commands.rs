@@ -28,6 +28,7 @@ pub fn render_sources(sources: &[SourceStatus]) -> String {
         .map(|s| {
             let state = match &s.state {
                 SourceState::Active => "active".to_owned(),
+                SourceState::Renewable => "renews automatically".to_owned(),
                 SourceState::LoginRequired => "login required".to_owned(),
                 SourceState::Error { message } => format!("error: {message}"),
             };
