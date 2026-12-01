@@ -254,7 +254,8 @@ impl WhServer {
         annotations(
             title = "Log out",
             read_only_hint = false,
-            destructive_hint = false,
+            // `forget_password` removes the stored password
+            destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = false
         )

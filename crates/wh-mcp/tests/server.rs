@@ -146,7 +146,8 @@ async fn lists_the_session_tools_with_annotations_and_schemas() {
     assert_eq!(ann("login").open_world_hint, Some(true));
     assert_eq!(ann("login_code").read_only_hint, Some(false));
     assert_eq!(ann("logout").read_only_hint, Some(false));
-    assert_eq!(ann("logout").destructive_hint, Some(false));
+    // `forget_password` removes the stored password
+    assert_eq!(ann("logout").destructive_hint, Some(true));
     let login_code = tools.iter().find(|t| t.name == "login_code").unwrap();
     let input = serde_json::to_value(&login_code.input_schema).unwrap();
     assert_eq!(input["required"], json!(["code"]), "{input}");
