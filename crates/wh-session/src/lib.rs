@@ -1,11 +1,13 @@
 //! Credentials, the encrypted shared session, and the re-authentication ladder (spec §6).
 
 pub mod error;
+pub mod manager;
 pub mod paths;
 pub mod secrets;
 pub mod store;
 
 pub use error::SessionError;
+pub use manager::{SessionManager, Source, SourceState, SourceStatus, Status};
 pub use paths::{Config, Paths, normalize_account};
 pub use secrets::{KeyringStore, MemoryStore, SESSION_KEY, SecretStore, password_key};
 pub use store::{LockGuard, SessionData, SessionFile};

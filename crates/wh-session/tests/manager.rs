@@ -1,0 +1,273 @@
+use std::sync::Mutex;
+use std::time::Duration;
+
+use wh_auth::{AdfsOptions, Endpoints, MfaHandler};
+use wh_session::manager::{SessionManager, Source, SourceState};
+use wh_session::{MemoryStore, SecretStore, SessionError, password_key};
+use wiremock::matchers::{body_string_contains, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const ACCOUNT: &str = "s1234567@student.windesheim.nl";
+
+fn fixture(name: &str, base: &str) -> String {
+    let p = format!(
+        "{}/../wh-auth/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(&p)
+        .unwrap()
+        .replace("https://sts.windesheim.nl:443", base)
+        .replace("__BASE__", base)
+}
+fn html(body: String) -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "text/html")
+        .set_body_string(body)
+}
+fn redirect(to: &str) -> ResponseTemplate {
+    ResponseTemplate::new(302).insert_header("location", to)
+}
+
+fn manager(server: &MockServer, dir: &std::path::Path) -> SessionManager<MemoryStore> {
+    let secrets = MemoryStore::default();
+    secrets.set(&password_key(ACCOUNT), b"pw").unwrap();
+    SessionManager::new(
+        secrets,
+        dir,
+        Endpoints::for_base(&server.uri().parse().unwrap()),
+        ACCOUNT.into(),
+    )
+}
+
+#[derive(Default)]
+struct Rec(Mutex<Vec<String>>);
+impl MfaHandler for Rec {
+    fn on_number(&self, n: &str) {
+        self.0.lock().unwrap().push(n.into());
+    }
+    async fn ask_code(&self) -> Option<String> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn credentials_come_from_the_keychain() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager(&server, dir.path());
+    assert_eq!(m.credentials().unwrap().password, "pw");
+    let empty = SessionManager::new(
+        MemoryStore::default(),
+        dir.path(),
+        Endpoints::default(),
+        ACCOUNT.into(),
+    );
+    // only fails when WINDESHEIM_PASSWORD is not set in the test environment
+    if std::env::var_os("WINDESHEIM_PASSWORD").is_none() {
+        assert!(matches!(empty.credentials(), Err(SessionError::NoPassword)));
+    }
+}
+
+#[tokio::test]
+async fn ensure_ans_with_live_session_does_not_log_in() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/my/results"))
+        .respond_with(html("results".into()))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    manager(&server, dir.path())
+        .ensure(Source::Ans)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn ensure_ans_relogs_silently_via_adfs_sso() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/my/results"))
+        .respond_with(redirect("/users/sign_in"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/users/sign_in"))
+        .respond_with(html("sign in".into()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/saml/surf/index"))
+        .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/surf/consume"))
+        .respond_with(redirect("/").insert_header("set-cookie", "__Host-ans_session=abc; Path=/"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(html("ans".into()))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    manager(&server, dir.path())
+        .ensure(Source::Ans)
+        .await
+        .unwrap();
+    assert!(dir.path().join("session.bin").exists());
+}
+
+#[tokio::test]
+async fn ensure_without_sso_returns_login_required() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/my/results"))
+        .respond_with(redirect("/users/sign_in"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/users/sign_in"))
+        .respond_with(html("sign in".into()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/saml/surf/index"))
+        .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("adfs_login.html", &base)))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let err = manager(&server, dir.path())
+        .ensure(Source::Ans)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SessionError::LoginRequired), "{err:?}");
+}
+
+#[tokio::test]
+async fn login_reports_every_source() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/saml/surf/index"))
+        .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("adfs_login.html", &base)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Password=pw"))
+        .respond_with(html(fixture("adfs_mfa_number.html", &base)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context="))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/surf/consume"))
+        .respond_with(redirect("/"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(html("ans".into()))
+        .mount(&server)
+        .await;
+    // Brightspace and Entra are not mocked: wiremock answers 404, which must become an error state.
+    let dir = tempfile::tempdir().unwrap();
+    let rec = Rec::default();
+    let opts = AdfsOptions {
+        poll_interval: Duration::from_millis(10),
+        timeout: Duration::from_secs(5),
+        max_code_attempts: 3,
+    };
+    let report = manager(&server, dir.path())
+        .login(&rec, &opts)
+        .await
+        .unwrap();
+    assert_eq!(*rec.0.lock().unwrap(), vec!["79".to_string()]);
+    assert_eq!(report[0].source, Source::Ans);
+    assert_eq!(report[0].state, SourceState::Active);
+    assert!(
+        matches!(report[1].state, SourceState::Error { .. }),
+        "{:?}",
+        report[1]
+    );
+    assert!(
+        matches!(report[2].state, SourceState::Error { .. }),
+        "{:?}",
+        report[2]
+    );
+}
+
+#[tokio::test]
+async fn status_probes_without_logging_in() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/my/results"))
+        .respond_with(html("results".into()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/d2l/api/lp/1.43/users/whoami"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("{ Errors: [] }"))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let st = manager(&server, dir.path()).status().await.unwrap();
+    assert_eq!(st.account, ACCOUNT);
+    let states: Vec<_> = st
+        .sources
+        .iter()
+        .map(|s| (s.source, s.state.clone()))
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            (Source::Ans, SourceState::Active),
+            (Source::Brightspace, SourceState::LoginRequired),
+            (Source::Mijn, SourceState::LoginRequired),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn logout_removes_session_and_optionally_password() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/my/results"))
+        .respond_with(html("r".into()))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager(&server, dir.path());
+    m.ensure(Source::Ans).await.unwrap();
+    assert!(dir.path().join("session.bin").exists());
+    m.logout(false).unwrap();
+    assert!(!dir.path().join("session.bin").exists());
+    assert!(m.credentials().is_ok());
+    m.logout(true).unwrap();
+    if std::env::var_os("WINDESHEIM_PASSWORD").is_none() {
+        assert!(matches!(m.credentials(), Err(SessionError::NoPassword)));
+    }
+}

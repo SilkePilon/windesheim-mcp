@@ -1,0 +1,348 @@
+//! The re-auth ladder (spec §6.3): current session → silent ADFS SSO → silent Entra → LoginRequired.
+
+use std::path::Path;
+use std::time::Duration;
+
+use serde::Serialize;
+use wh_auth::entra::{self, TokenSet, now};
+use wh_auth::sites::{login_ans, login_brightspace, same_site};
+use wh_auth::{AdfsOptions, AuthError, Credentials, Endpoints, MfaHandler, Mode, NoInteraction};
+use wh_http::{Http, jar_from_json, jar_to_json};
+
+use crate::error::SessionError;
+use crate::secrets::{SESSION_KEY, SecretStore, password_key};
+use crate::store::{LockGuard, SessionData, SessionFile};
+
+const LOCK_WAIT: Duration = Duration::from_secs(30);
+const TOKEN_MARGIN_SECS: u64 = 120;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Ans,
+    Brightspace,
+    Mijn,
+}
+
+impl Source {
+    pub const ALL: [Source; 3] = [Source::Ans, Source::Brightspace, Source::Mijn];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Source::Ans => "ans",
+            Source::Brightspace => "brightspace",
+            Source::Mijn => "mijn",
+        }
+    }
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SourceState {
+    Active,
+    LoginRequired,
+    Error { message: String },
+}
+
+impl SourceState {
+    fn from_auth(result: &Result<(), AuthError>) -> Self {
+        match result {
+            Ok(()) => SourceState::Active,
+            Err(AuthError::LoginRequired) => SourceState::LoginRequired,
+            Err(e) => SourceState::Error {
+                message: e.to_string(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourceStatus {
+    pub source: Source,
+    #[serde(flatten)]
+    pub state: SourceState,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Status {
+    pub account: String,
+    pub logged_in_at: Option<u64>,
+    pub sources: Vec<SourceStatus>,
+}
+
+pub struct SessionManager<S: SecretStore> {
+    secrets: S,
+    file: SessionFile,
+    ep: Endpoints,
+    account: String,
+}
+
+/// An open session: holds the lock until dropped.
+struct Open {
+    _guard: LockGuard,
+    key: [u8; 32],
+    data: SessionData,
+    http: Http,
+}
+
+fn login_required(e: AuthError) -> SessionError {
+    match e {
+        AuthError::LoginRequired => SessionError::LoginRequired,
+        other => other.into(),
+    }
+}
+
+impl<S: SecretStore> SessionManager<S> {
+    pub fn new(secrets: S, state_dir: &Path, ep: Endpoints, account: String) -> Self {
+        Self {
+            secrets,
+            file: SessionFile::new(state_dir),
+            ep,
+            account,
+        }
+    }
+
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+
+    pub fn credentials(&self) -> Result<Credentials, SessionError> {
+        let password = match self.secrets.get(&password_key(&self.account))? {
+            Some(bytes) => String::from_utf8(bytes).map_err(|_| SessionError::Corrupt)?,
+            None => std::env::var("WINDESHEIM_PASSWORD")
+                .ok()
+                .filter(|p| !p.is_empty())
+                .ok_or(SessionError::NoPassword)?,
+        };
+        Ok(Credentials {
+            username: self.account.clone(),
+            password,
+        })
+    }
+
+    pub fn store_password(&self, password: &str) -> Result<(), SessionError> {
+        self.secrets
+            .set(&password_key(&self.account), password.as_bytes())
+    }
+
+    fn key(&self) -> Result<[u8; 32], SessionError> {
+        if let Some(k) = self.secrets.get(SESSION_KEY)? {
+            return k.try_into().map_err(|_| SessionError::Corrupt);
+        }
+        let mut k = [0u8; 32];
+        rand::fill(&mut k);
+        self.secrets.set(SESSION_KEY, &k)?;
+        Ok(k)
+    }
+
+    async fn open(&self) -> Result<Open, SessionError> {
+        let guard = self.file.lock(LOCK_WAIT).await?;
+        let key = self.key()?;
+        let data = self.file.load(&key)?;
+        let http = Http::new(jar_from_json(&data.cookies)?)?;
+        Ok(Open {
+            _guard: guard,
+            key,
+            data,
+            http,
+        })
+    }
+
+    fn persist(&self, open: &mut Open) -> Result<(), SessionError> {
+        open.data.cookies = jar_to_json(open.http.cookies())?;
+        self.file.save(&open.key, &open.data)
+    }
+
+    /// Full login with 2FA: Ans first (sets up the ADFS session), then Brightspace and
+    /// mijn.windesheim silently on that session.
+    pub async fn login<H: MfaHandler>(
+        &self,
+        handler: &H,
+        opts: &AdfsOptions,
+    ) -> Result<Vec<SourceStatus>, SessionError> {
+        let mut open = self.open().await?;
+        let creds = self.credentials()?;
+        let ans = login_ans(
+            &open.http,
+            &self.ep,
+            &Mode::Interactive {
+                creds: &creds,
+                handler,
+                opts,
+            },
+        )
+        .await;
+        if ans.is_ok() {
+            open.data.logged_in_at = Some(now());
+        }
+        // save even on failure: a half-finished ADFS session is still useful for a retry
+        self.persist(&mut open)?;
+        ans?;
+
+        let silent = Mode::<NoInteraction>::Silent;
+        let bs = login_brightspace(&open.http, &self.ep, &silent).await;
+        let mijn =
+            entra::authorize(&open.http, &self.ep, &self.ep.mijn, &self.account, &silent).await;
+        let mijn_state = match mijn {
+            Ok(token) => {
+                open.data.mijn_token = Some(token);
+                SourceState::Active
+            }
+            Err(e) => SourceState::from_auth(&Err(e)),
+        };
+        self.persist(&mut open)?;
+        Ok(vec![
+            SourceStatus {
+                source: Source::Ans,
+                state: SourceState::Active,
+            },
+            SourceStatus {
+                source: Source::Brightspace,
+                state: SourceState::from_auth(&bs),
+            },
+            SourceStatus {
+                source: Source::Mijn,
+                state: mijn_state,
+            },
+        ])
+    }
+
+    /// Make sure `source` has a working session, re-authenticating silently when possible.
+    pub async fn ensure(&self, source: Source) -> Result<(), SessionError> {
+        let mut open = self.open().await?;
+        let silent = Mode::<NoInteraction>::Silent;
+        let result = match source {
+            Source::Ans => {
+                if self.probe_ans(&open.http).await? {
+                    Ok(())
+                } else {
+                    login_ans(&open.http, &self.ep, &silent).await
+                }
+            }
+            Source::Brightspace => {
+                if self.probe_brightspace(&open.http).await? {
+                    Ok(())
+                } else {
+                    login_brightspace(&open.http, &self.ep, &silent).await
+                }
+            }
+            Source::Mijn => self.ensure_mijn(&mut open).await,
+        };
+        self.persist(&mut open)?;
+        result.map_err(login_required)
+    }
+
+    async fn ensure_mijn(&self, open: &mut Open) -> Result<(), AuthError> {
+        if open
+            .data
+            .mijn_token
+            .as_ref()
+            .is_some_and(|t| t.valid_for(TOKEN_MARGIN_SECS))
+        {
+            return Ok(());
+        }
+        let refreshed = match open
+            .data
+            .mijn_token
+            .as_ref()
+            .and_then(|t| t.refresh_token.clone())
+        {
+            Some(rt) => entra::refresh(&open.http, &self.ep, &self.ep.mijn, &rt)
+                .await
+                .ok(),
+            None => None,
+        };
+        let token: TokenSet = match refreshed {
+            Some(t) => t,
+            None => {
+                entra::authorize(
+                    &open.http,
+                    &self.ep,
+                    &self.ep.mijn,
+                    &self.account,
+                    &Mode::<NoInteraction>::Silent,
+                )
+                .await?
+            }
+        };
+        open.data.mijn_token = Some(token);
+        Ok(())
+    }
+
+    /// Ans answers `/my/results` with a redirect to `/users/sign_in` when the session is gone.
+    async fn probe_ans(&self, http: &Http) -> Result<bool, SessionError> {
+        let page = http
+            .get(&self.ep.ans.join("/my/results").map_err(AuthError::from)?)
+            .await?;
+        Ok(page.status == 200
+            && same_site(&page.url, &self.ep.ans)
+            && !page.url.path().starts_with("/users/sign_in"))
+    }
+
+    async fn probe_brightspace(&self, http: &Http) -> Result<bool, SessionError> {
+        let url = self
+            .ep
+            .brightspace
+            .join("/d2l/api/lp/1.43/users/whoami")
+            .map_err(AuthError::from)?;
+        let page = http.get(&url).await?;
+        Ok(page.status == 200 && page.body.trim_start().starts_with('{'))
+    }
+
+    /// Current state per source, without any login attempt.
+    pub async fn status(&self) -> Result<Status, SessionError> {
+        let mut open = self.open().await?;
+        let state = |r: Result<bool, SessionError>| match r {
+            Ok(true) => SourceState::Active,
+            Ok(false) => SourceState::LoginRequired,
+            Err(e) => SourceState::Error {
+                message: e.to_string(),
+            },
+        };
+        let ans = state(self.probe_ans(&open.http).await);
+        let bs = state(self.probe_brightspace(&open.http).await);
+        let mijn = if open
+            .data
+            .mijn_token
+            .as_ref()
+            .is_some_and(|t| t.valid_for(0))
+        {
+            SourceState::Active
+        } else {
+            SourceState::LoginRequired
+        };
+        self.persist(&mut open)?;
+        Ok(Status {
+            account: self.account.clone(),
+            logged_in_at: open.data.logged_in_at,
+            sources: vec![
+                SourceStatus {
+                    source: Source::Ans,
+                    state: ans,
+                },
+                SourceStatus {
+                    source: Source::Brightspace,
+                    state: bs,
+                },
+                SourceStatus {
+                    source: Source::Mijn,
+                    state: mijn,
+                },
+            ],
+        })
+    }
+
+    pub fn logout(&self, forget_password: bool) -> Result<(), SessionError> {
+        self.file.remove()?;
+        if forget_password {
+            self.secrets.delete(&password_key(&self.account))?;
+        }
+        Ok(())
+    }
+}
