@@ -271,3 +271,13 @@ Each phase gets its own implementation plan.
   browser's Ans session (§6.3).
 - Phase 2, first task: separate `login.lock` for the interactive login, so tool calls fail fast with "login in
   progress" (and the 2FA hint) instead of waiting 30 s on the session lock while a login waits for approval.
+
+- Read probe with the v2 session (2026-12-01, GET/GraphQL only), findings for phases 2–4:
+  - Ans: assignments, `/my/results`, `/my/schedule`, `/results/{id}` with grading pages and files, and
+    `/uploads/{id}/download` all work over HTTP.
+  - Brightspace: `myenrollments?orgUnitTypeId=3` returned only 1 course: find Windesheim's course org-unit type
+    (list enrollments without the filter). `grades/values/myGradeValues/` can answer 403 when a course has no
+    grades tool: report "no grades in this course", not an error. Use `content/toc` for content trees.
+  - mijn.windesheim: `schedule`, `latestTestResults`, `news`, `announcements`, `me` work. `testResultsOrw` and
+    `studyPlan` give AUTHORIZATION errors for role `Student_WOS`: use the WOS queries (`studyProgressWOS`,
+    `results`, `courseResults`, `testResults`) with the student's windesheimId (from `me`/`profile`).
