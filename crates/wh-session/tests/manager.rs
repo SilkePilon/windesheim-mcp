@@ -1016,7 +1016,11 @@ async fn with_session_once_renews_but_does_not_repeat_the_closure() {
         .await
         .unwrap_err();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert!(matches!(err.root(), SessionError::SignedOut), "{err:?}");
+    assert!(
+        matches!(err.root(), SessionError::SessionRenewed),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("run it again"), "{err}");
     assert_eq!(err.renewal(), wh_session::Renewal::SilentAnsRelogin);
     assert_eq!(hits(&server, "/api/thing").await, 1);
     // renewed, so the next call works without another login
@@ -1169,4 +1173,28 @@ async fn with_session_refreshes_the_mijn_token_after_a_401() {
     assert_eq!(renewal, wh_session::Renewal::Silent);
     assert_eq!(hits(&server, "/tenant/oauth2/v2.0/token").await, 1);
     assert_eq!(hits(&server, "/graphql").await, 2);
+}
+
+#[tokio::test]
+async fn status_saves_cookies_when_cancelled() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/my/results"))
+        .respond_with(html("results".into()).insert_header("set-cookie", "ans_session=new; Path=/"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/d2l/api/lp/1.43/users/whoami"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_session(&server, dir.path(), &["ans_session=old; Path=/"], None);
+    let timed_out = tokio::time::timeout(Duration::from_millis(500), m.status()).await;
+    assert!(timed_out.is_err(), "the Brightspace probe never answers");
+    let cookies = saved_cookies(dir.path());
+    assert!(
+        cookies.contains("new") && !cookies.contains("old"),
+        "{cookies}"
+    );
 }

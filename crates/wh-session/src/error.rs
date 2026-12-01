@@ -29,6 +29,10 @@ pub enum SessionError {
         "the site ended the session and a silent re-login did not help; run `windesheim-mcp login` (or call the `login` tool)"
     )]
     SignedOut,
+    /// `with_session_once`: the site had ended the session and it was renewed silently, but the
+    /// action itself was not repeated.
+    #[error("the session had expired and was renewed; the action was not completed — run it again")]
+    SessionRenewed,
     /// The call failed although a silent renewal happened first; tools must still report the
     /// renewal (a silent Ans re-login ended the student's Ans session in the browser).
     #[error("{}{}", .source, renewal_note(*.renewal))]

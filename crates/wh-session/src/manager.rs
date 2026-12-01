@@ -201,6 +201,19 @@ impl<S: SecretStore> Saving<'_, S> {
     }
 }
 
+impl<S: SecretStore> std::ops::Deref for Saving<'_, S> {
+    type Target = Open;
+    fn deref(&self) -> &Open {
+        &self.open
+    }
+}
+
+impl<S: SecretStore> std::ops::DerefMut for Saving<'_, S> {
+    fn deref_mut(&mut self) -> &mut Open {
+        &mut self.open
+    }
+}
+
 impl<S: SecretStore> Drop for Saving<'_, S> {
     fn drop(&mut self) {
         if !self.saved
@@ -311,6 +324,15 @@ impl<S: SecretStore> SessionManager<S> {
         Self::open_with(guard, key, data)
     }
 
+    /// [`Self::open`], saved when dropped (see [`Saving`]).
+    async fn open_saving(&self) -> Result<Saving<'_, S>, SessionError> {
+        Ok(Saving {
+            manager: self,
+            open: self.open().await?,
+            saved: false,
+        })
+    }
+
     fn open_with(guard: LockGuard, key: [u8; 32], data: SessionData) -> Result<Open, SessionError> {
         let http = Http::new(jar_from_json(&data.cookies)?)?;
         Ok(Open {
@@ -414,8 +436,9 @@ impl<S: SecretStore> SessionManager<S> {
     }
 
     /// Like [`Self::with_session`], but `f` runs at most once: on [`SessionError::SignedOut`]
-    /// the session is renewed silently (so the next call works) and the error is returned,
-    /// wrapped in [`SessionError::AfterRenewal`]. Use this for requests that change something
+    /// the session is renewed silently (so the next call works) and
+    /// [`SessionError::SessionRenewed`] is returned, wrapped in [`SessionError::AfterRenewal`]
+    /// (a failed renewal stays `LoginRequired`). Use this for requests that change something
     /// (uploads, submits), which must not be repeated blindly.
     pub async fn with_session_once<T, F, Fut>(
         &self,
@@ -439,14 +462,8 @@ impl<S: SecretStore> SessionManager<S> {
         F: FnMut(Site) -> Fut,
         Fut: Future<Output = Result<T, SessionError>>,
     {
-        let mut session = Saving {
-            manager: self,
-            open: self.open().await?,
-            saved: false,
-        };
-        let result = self
-            .run_with(&mut session.open, source, &mut f, retry)
-            .await;
+        let mut session = self.open_saving().await?;
+        let result = self.run_with(&mut session, source, &mut f, retry).await;
         // a failed save must not hide what the call did
         if let Err(e) = session.save() {
             eprintln!("windesheim-mcp: warning: could not save the session: {e}");
@@ -472,7 +489,7 @@ impl<S: SecretStore> SessionManager<S> {
             Err(SessionError::SignedOut) if renewal == Renewal::None => {
                 let renewal = self.renew(open, source).await?;
                 if !retry {
-                    return Err(SessionError::SignedOut.after(renewal));
+                    return Err(SessionError::SessionRenewed.after(renewal));
                 }
                 match f(self.site(open, source)).await {
                     Ok(value) => Ok((value, renewal)),
@@ -535,7 +552,8 @@ impl<S: SecretStore> SessionManager<S> {
 
     /// Make sure `source` has a working session, re-authenticating silently when possible.
     pub async fn ensure(&self, source: Source) -> Result<(), SessionError> {
-        let mut open = self.open().await?;
+        // saved also when the call is cancelled
+        let mut open = self.open_saving().await?;
         let silent = Mode::<NoInteraction>::Silent;
         let result: Result<(), SessionError> = match source {
             Source::Ans => match self.probe_ans(&open.http).await {
@@ -558,7 +576,7 @@ impl<S: SecretStore> SessionManager<S> {
                 .map_err(|e| login_required(self.dumped(e))),
         };
         // rotated cookies are kept whatever happened above
-        self.persist(&mut open)?;
+        open.save()?;
         result
     }
 
@@ -636,7 +654,8 @@ impl<S: SecretStore> SessionManager<S> {
     /// Current state per source, without any login attempt. A source whose own session is gone
     /// but that renews silently on the next request is `Renewable`, not `LoginRequired`.
     pub async fn status(&self) -> Result<Status, SessionError> {
-        let mut open = self.open().await?;
+        // saved also when the call is cancelled
+        let mut open = self.open_saving().await?;
         let sso = self.has_adfs_sso(&open.http);
         let state = |r: Result<bool, SessionError>| match r {
             Ok(true) => SourceState::Active,
@@ -653,7 +672,7 @@ impl<S: SecretStore> SessionManager<S> {
             Some(t) if t.refresh_token.is_some() => SourceState::Renewable,
             _ => SourceState::LoginRequired,
         };
-        self.persist(&mut open)?;
+        open.save()?;
         Ok(Status {
             account: self.account.clone(),
             logged_in_at: open.data.logged_in_at,
