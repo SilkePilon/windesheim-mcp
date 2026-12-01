@@ -92,6 +92,7 @@ pub async fn complete<H: MfaHandler>(
     let deadline = Instant::now() + opts.timeout;
     let mut page = page;
     let mut sent_password = false;
+    let mut last_was_credentials = false;
     let mut announced = false;
     let mut code_attempts = 0;
 
@@ -112,13 +113,16 @@ pub async fn complete<H: MfaHandler>(
                 form.set("AuthMethod", "FormsAuthentication");
                 form.set("Kmsi", "true");
                 sent_password = true;
+                last_was_credentials = true;
                 page = http.submit(&page.url, &form).await?;
             }
             AdfsPage::MethodChoice(mut form) => {
+                last_was_credentials = false;
                 form.set("AuthMethod", "AzureMfaAuthentication");
                 page = http.submit(&page.url, &form).await?;
             }
             AdfsPage::MfaNumber { number, form } => {
+                last_was_credentials = false;
                 if !announced {
                     handler.on_number(&number);
                     announced = true;
@@ -137,18 +141,18 @@ pub async fn complete<H: MfaHandler>(
                     ));
                 }
                 code_attempts += 1;
+                last_was_credentials = false;
                 let left = deadline.saturating_duration_since(Instant::now());
-                let code = tokio::time::timeout(left, handler.ask_code())
-                    .await
-                    .ok()
-                    .flatten()
-                    .ok_or(AuthError::CodeUnavailable)?;
+                let code = match tokio::time::timeout(left, handler.ask_code()).await {
+                    Err(_) => return Err(AuthError::MfaTimeout(opts.timeout.as_secs())),
+                    Ok(None) => return Err(AuthError::CodeUnavailable),
+                    Ok(Some(code)) => code,
+                };
                 form.set(&field, code.split_whitespace().collect::<String>());
                 page = http.submit(&page.url, &form).await?;
             }
             AdfsPage::Error(msg) => {
-                let wrong_password = sent_password && !announced && code_attempts == 0;
-                return Err(if wrong_password {
+                return Err(if last_was_credentials {
                     AuthError::WrongPassword(msg)
                 } else {
                     AuthError::MfaDenied(msg)
