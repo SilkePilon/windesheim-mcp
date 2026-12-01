@@ -1,0 +1,43 @@
+<turbo-stream action="append" target="my-results"><template>
+    
+<div class="d-flex flex-column gap-1">
+  <div class="text-body capitalize">1 dec, 2026</div>
+
+  <nav class="d-flex flex-column gap-1 ml-2 border-left pl-2">
+    
+
+<a class="p-2 highlight--hover" data-turbo="false" href="/results/10000001">
+  <div class="d-flex flex-items-center gap-2">
+    <div class="d-flex flex-column gap-1 flex-grow-1 min-width-0">
+      <div class="text-body d-flex flex-items-center gap-1">
+        <span
+          class="truncate"
+          data-controller="tooltip"
+          aria-label="TN ICT Propedeuse BC1 september "
+        >
+          TN ICT Propedeuse BC1 september 
+        </span>
+
+        <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+        <span class="truncate" data-controller="tooltip" aria-label="Zwolle - Infrastructuur - DP18 - IP Plan">
+          Zwolle - Infrastructuur - DP18 - IP Plan
+        </span>
+      </div>
+
+    </div>
+
+  </div>
+</a>
+  </nav>
+</div>
+
+</template></turbo-stream>
+<turbo-stream action="replace" target="pagination"><template>
+  
+<turbo-frame id="pagination">
+  <div class="d-flex flex-justify-center">
+      <a class="underline--hover" data-turbo-frame="pagination" data-turbo-prefetch="false" href="/my/results.turbo_stream?month=2026-11-26">Toon resultaten sinds 1 nov</a>
+  </div>
+</turbo-frame>
+</template></turbo-stream>

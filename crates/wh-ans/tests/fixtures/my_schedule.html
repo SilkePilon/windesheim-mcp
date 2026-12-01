@@ -1,0 +1,1074 @@
+<!DOCTYPE html>
+
+<html class="notranslate ans" translate="no" lang="nl" data-color-mode="light">
+  <head>
+    <title>Mijn agenda · ans*</title>
+
+    
+<meta charset="UTF-8">
+<meta name="description" content="The satisfying assessment platform">
+<meta name="keywords" content="Ans">
+<meta name="author" content="Ans">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5.0">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="view-transition" content="same-origin">
+<meta name="turbo-prefetch" content="true">
+<meta name="turbo-cache-control" content="no-cache">
+
+
+
+
+<meta name="csrf-param" content="authenticity_token" />
+<meta name="csrf-token" content="CSRF-META-TOKEN" />
+
+    
+<link rel="stylesheet" href="https://assets.ans.app/assets/application-9e14773e.css" media="all" />
+<link rel="stylesheet" href="https://assets.ans.app/assets/lexxy-8faea602.css" />
+
+<script src="https://assets.ans.app/assets/application-eb33f12f.js" type="module"></script>
+<script src="https://assets.ans.app/assets/pagy.min-78d508d2.js"></script>
+<script src="https://assets.ans.app/assets/ace-3c2f02a5.js" type="module" defer="defer"></script>
+<script src="https://assets.ans.app/assets/mathlive-c4e35e91.js" type="module" defer="defer"></script>
+
+
+
+<script type="text/javascript" src="https://www.gstatic.com/charts/loader.js"></script>
+
+    
+    
+
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="https://assets.ans.app/assets/favicon/ans/favicon-7bf8cafa.svg"
+  >
+
+<link
+  rel="icon"
+  type="image/png"
+  sizes="32x32"
+  href="https://assets.ans.app/assets/favicon/ans/favicon-32x32-64c2c6f9.png"
+>
+
+<link
+  rel="icon"
+  type="image/png"
+  sizes="16x16"
+  href="https://assets.ans.app/assets/favicon/ans/favicon-16x16-ca976a1d.png"
+>
+
+<link
+  rel="apple-touch-icon"
+  sizes="180x180"
+  href="https://assets.ans.app/assets/favicon/ans/apple-touch-icon-639edd9e.png"
+>
+
+<link rel="shortcut icon" href="https://assets.ans.app/assets/favicon/ans/favicon-263e7b56.ico">
+
+<meta name="apple-mobile-web-app-title" content="ans*">
+<meta name="application-name" content="ans*">
+<meta name="theme-color" content="#5830FF">
+
+
+    
+    <meta name="turbo-refresh-method" content="morph"><meta name="turbo-refresh-scroll" content="preserve">
+  </head>
+
+  <body
+    id="body"
+    style="min-height:100vh"
+    data-controller="dialog side-drawer render-math"
+    data-action="click->dialog#backdropClose"
+    data-hotkeys-disabled="false"
+  >
+    <div id="notice" role="status" class="snackbar-container">
+</div>
+    <div id="alert" role="alert" class="snackbar-container">
+</div>
+
+    <div class="d-none remote-tooltip" data-js-remote-tooltip-target></div>
+
+
+      
+      
+
+    <aside id="aside" data-side-drawer-target="aside" aria-hidden="true" inert="inert"><div class="side-drawer__backdrop" data-action="click-&gt;side-drawer#close" data-side-drawer-target="backdrop"></div><div class="side-drawer" data-side-drawer-target="panel" data-cy="side-drawer"><turbo-frame class="side-drawer__content" tabindex="-1" data-side-drawer-target="content" id="side-drawer-content"><a tabindex="0"></a></turbo-frame></div></aside>
+
+    <turbo-frame data-turbo-permanent="true" id="dialog">
+      <dialog data-dialog-target="dialog"></dialog>
+</turbo-frame>
+    
+
+      
+<header class="hide-on-print">
+  <nav class="navbar px-6">
+    <section class="navbar__section flex-justify-start gap-4">
+      <a data-turbo="false" data-cy="dashboard" aria-label="Terug naar de startpagina" href="/">
+    <div class="logo-container">
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        width="75"
+        height="24"
+        viewBox="0 0 75 25"
+      >
+        <g fill="none">
+          <path
+            fill="#FFF"
+            d="M18.6 7.66451613L18.6 20.1677419 12.0967742 20.1677419 12.0967742 16.9935484 11.516129 16.9935484C10.4709677 19.2774194 8.96129032 20.7870968 5.98064516 20.7870968 1.95483871 20.7870968.174193548 18.2709677.174193548 15.2903226.174193548 9.9483871 4.12258065 8.63225806 8.6516129 7.66451613 10.8580645 7.2 11.5548387 6.46451613 11.5548387 5.38064516 11.5548387 4.41290323 10.8967742 3.83225806 9.81290323 3.83225806 8.1483871 3.83225806 5.51612903 4.95483871 1.87741935 9.01935484L1.29677419 9.01935484 1.29677419 1.97419355C4.08387097.735483871 7.56774194.116129032 10.1612903.116129032 15.5032258.116129032 18.6 2.12903226 18.6 7.66451613zM7.95483871 10.7032258C6.87096774 10.7032258 6.2516129 11.3612903 6.2516129 12.2903226 6.2516129 14.2258065 8.45806452 15.2322581 12.0193548 14.8064516 11.2064516 12.0967742 9.69677419 10.7032258 7.95483871 10.7032258zM28.316129 3.6L28.8967742 3.6C30.2516129 1.35483871 32.3032258.116129032 35.2064516.116129032 39.0774194.116129032 41.4774194 2.32258065 41.4774194 6.61935484L41.4774194 20.1677419 34.2774194 20.1677419 34.2774194 8.94193548C34.2774194 6.30967742 33.9677419 5.38064516 32.6129032 5.38064516 31.0645161 5.38064516 29.2064516 7.78064516 29.2064516 12.9677419L29.2064516 20.1677419 22.0064516 20.1677419 22.0064516.812903226 28.316129.812903226 28.316129 3.6 28.316129 3.6zM59.7096774 8.1483871L59.1290323 8.1483871C55.8 4.62580645 53.4774194 3.81290323 52.0064516 3.81290323 50.9612903 3.81290323 50.4580645 4.27741935 50.4580645 5.01290323 50.4580645 7.99354839 60.7935484 6.90967742 60.7935484 13.6451613 60.7935484 17.9806452 57.9677419 20.883871 52.1612903 20.883871 49.2967742 20.883871 46.2774194 20.1870968 44.4193548 19.1806452L44.4193548 12.2903226 45 12.2903226C48.2129032 16.083871 50.7677419 17.1290323 52.6645161 17.1290323 53.9806452 17.1290323 54.6 16.7032258 54.6 15.7741935 54.6 12.9483871 44.3032258 13.916129 44.3032258 6.83225806 44.3032258 2.96129032 47.0129032.0967741935 52.6645161.0967741935 55.1032258.0967741935 57.7354839.638709677 59.7096774 1.56774194L59.7096774 8.1483871 59.7096774 8.1483871z"
+            transform="translate(0 3.097)"
+          />
+
+          <path
+            class="spinning-star"
+            fill="#F5A376"
+            d="M73.1419355,0.619354839 C73.3354839,0.716129032 73.3741935,0.948387097 73.2387097,1.12258065 L71.1096774,3.90967742 C70.9741935,4.08387097 70.8774194,4.23870968 70.8774194,4.23870968 C70.8774194,4.25806452 71.0516129,4.23870968 71.2645161,4.21935484 L74.6129032,3.77419355 C74.8258065,3.75483871 75,3.89032258 75,4.10322581 L75,5.18709677 C75,5.4 74.8258065,5.55483871 74.6129032,5.53548387 L71.2645161,5.12903226 C71.0516129,5.10967742 70.8774194,5.09032258 70.8774194,5.10967742 C70.8774194,5.12903226 70.9935484,5.26451613 71.1096774,5.43870968 L73.2387097,8.10967742 C73.3741935,8.28387097 73.3354839,8.49677419 73.1419355,8.61290323 L72.0967742,9.21290323 C71.9032258,9.30967742 71.6903226,9.2516129 71.6129032,9.05806452 L70.2774194,5.96129032 C70.2,5.76774194 70.1032258,5.61290323 70.1032258,5.61290323 C70.083871,5.61290323 70.0064516,5.76774194 69.9096774,5.96129032 L68.4580645,9.09677419 C68.3612903,9.29032258 68.1483871,9.3483871 67.9741935,9.23225806 L67.083871,8.67096774 C66.9096774,8.55483871 66.8709677,8.32258065 66.9870968,8.16774194 L69.0967742,5.45806452 C69.2322581,5.28387097 69.3290323,5.1483871 69.3290323,5.12903226 C69.3290323,5.10967742 69.1548387,5.12903226 68.9419355,5.1483871 L65.6709677,5.57419355 C65.4580645,5.59354839 65.283871,5.45806452 65.283871,5.24516129 L65.283871,4.16129032 C65.283871,3.9483871 65.4580645,3.79354839 65.6709677,3.83225806 L68.9032258,4.25806452 C69.116129,4.27741935 69.2903226,4.29677419 69.2903226,4.27741935 C69.2903226,4.25806452 69.1935484,4.10322581 69.0580645,3.9483871 L66.9677419,1.23870968 C66.8322581,1.06451613 66.8903226,0.851612903 67.0645161,0.735483871 L68.0516129,0.174193548 C68.2451613,0.0774193548 68.4580645,0.135483871 68.5354839,0.329032258 L69.9096774,3.40645161 C69.9870968,3.6 70.083871,3.75483871 70.1032258,3.75483871 C70.1225806,3.75483871 70.2,3.6 70.2774194,3.40645161 L71.6322581,0.290322581 C71.7096774,0.0967741935 71.9419355,0.0193548387 72.116129,0.135483871 L73.1419355,0.619354839 Z"
+          />
+        </g>
+      </svg>
+    </div>
+</a>
+
+    </section>
+
+    <section class="navbar__section flex-justify-end gap-2" role="toolbar">
+        <form class="button_to" method="get" action="/jump"><button class="button-icon-nav" data-controller="hotkey tooltip" data-hotkey="Mod+j" data-turbo-frame="dialog" aria-label="Navigeren naar" type="submit">
+  search
+  <div class="tooltip-text">
+    Navigeren naar
+
+      <kbd>Ctrl + J</kbd>
+  </div>
+</button></form>
+
+
+      <div class="dropdown" data-controller="dropdown" data-dropdown-placement-value="bottom-end">
+  
+<turbo-frame id="notification_icon">
+  <div class="position-relative ">
+    <button
+      type="button"
+      class="button-icon-nav"
+      data-action="click->dropdown#toggle click@window->dropdown#hide"
+      data-controller="tooltip"
+      aria-label="Notificaties"
+    >
+      circle_notifications
+    </button>
+  </div>
+</turbo-frame>
+
+  <menu class="dropdown-menu hidden text-body p-3" role="menu" data-dropdown-target="menu" data-cy="dropdown-menu" style="box-sizing: border-box; width: 640px; max-width: calc(100vw - 16px); max-height: 80vh; overflow-y: auto">
+    <turbo-frame loading="lazy" id="notifications" src="/notifications?header=true">
+      <turbo-cable-stream-source channel="Turbo::StreamsChannel" signed-stream-name="STREAM-REDACTED"></turbo-cable-stream-source>
+</turbo-frame></menu></div>
+
+      <div class="dropdown" data-controller="dropdown" data-dropdown-placement-value="bottom-end">
+  <button
+    type="button"
+    class="button-icon-nav"
+    data-controller="tooltip"
+    data-action="click->dropdown#toggle click@window->dropdown#hide"
+    aria-label="Helpmenu"
+  >
+    help_outline
+  </button>
+
+  <menu class="dropdown-menu hidden" role="menu" data-dropdown-target="menu" data-cy="dropdown-menu">
+    <nav class="dropdown-list" style="overflow-y: visible; max-height: initial;">
+      <a target="_blank" class="dropdown-item" rel="noopener" role="menuitem" data-action="click-&gt;dropdown#toggle" href="https://support.ans.app/hc/en-us//">
+        <span class="material-icons" aria-hidden="true">help_center</span>
+        <span>Help Center</span>
+</a>
+
+      <a class="dropdown-item" target="_blank" rel="noopener" role="menuitem" data-action="click-&gt;dropdown#toggle" href="https://support.ans.app/hc/en-us/sections/15808974561553-Release-notes">
+        <span class="material-icons" aria-hidden="true">notes</span>
+        <span>Wat is er nieuw?</span>
+</a>
+    </nav>
+</menu></div>
+      <div class="dropdown" data-controller="dropdown" data-dropdown-placement-value="bottom-end">
+  <button
+    type="button"
+    class="button-icon-nav button-icon-nav--user"
+    data-action="click->dropdown#toggle click@window->dropdown#hide"
+    aria-label="Student, Test"
+  >
+    <div class="user-icon user-icon--deep-purple " data-controller="tooltip"><span>P</span></div>
+  </button>
+
+  <menu class="dropdown-menu hidden" role="menu" data-dropdown-target="menu" data-cy="dropdown-menu">
+    <div class="dropdown-list" style="overflow-y: visible; max-height: initial;">
+      <div class="d-flex flex-column gap-2">
+        <div class="f3 text-title">Student, Test</div>
+
+        <nav>
+          <a class="dropdown-item" role="menuitem" data-action="click-&gt;dropdown#toggle" href="/my/schedule">
+            <span class="icon icon--small icon--light" aria-hidden="true">event</span>
+            <span>Mijn planning</span>
+</a>
+            <a class="dropdown-item" role="menuitem" data-action="click-&gt;dropdown#toggle" href="/my/results">
+              <span class="icon icon--small icon--light" aria-hidden="true">
+                assignment_turned_in
+              </span>
+
+              <span>Mijn resultaten</span>
+</a>        </nav>
+
+        <div class="border-top"></div>
+
+        <nav>
+
+          <a class="dropdown-item" role="menuitem" data-action="click-&gt;dropdown#toggle" href="/users/edit">
+            <span class="icon icon--small icon--light" aria-hidden="true">settings</span>
+            <span>Instellingen</span>
+</a>
+            <div class="dropdown d-flex" data-controller="dropdown" data-dropdown-placement-value="left-end">
+              <button data-action="click-&gt;dropdown#toggle click@window-&gt;dropdown#hide" class="dropdown-item">
+                <span class="icon icon--small icon--light" aria-hidden="true">translate</span>
+                <span>Taal</span>
+</button>
+              <menu class="dropdown-menu hidden" role="menu" data-dropdown-target="menu" data-cy="dropdown-menu">
+                <div class="dropdown-list">
+                    <form class="button_to" method="post" action="/users/1000001?user%5Blocale%5D=en"><input type="hidden" name="_method" value="put" /><button class="dropdown-item" role="menuitem" data-action="click-&gt;dropdown#toggle" data-turbo="false" type="submit">English</button><input type="hidden" name="authenticity_token" value="FORM-TOKEN" /></form>
+                    <form class="button_to" method="post" action="/users/1000001?user%5Blocale%5D=nl"><input type="hidden" name="_method" value="put" /><button class="dropdown-item" role="menuitem" data-action="click-&gt;dropdown#toggle" data-turbo="false" type="submit">Nederlands</button><input type="hidden" name="authenticity_token" value="FORM-TOKEN" /></form>
+                    <form class="button_to" method="post" action="/users/1000001?user%5Blocale%5D=de"><input type="hidden" name="_method" value="put" /><button class="dropdown-item" role="menuitem" data-action="click-&gt;dropdown#toggle" data-turbo="false" type="submit">Deutsch</button><input type="hidden" name="authenticity_token" value="FORM-TOKEN" /></form>
+                    <form class="button_to" method="post" action="/users/1000001?user%5Blocale%5D=fr"><input type="hidden" name="_method" value="put" /><button class="dropdown-item" role="menuitem" data-action="click-&gt;dropdown#toggle" data-turbo="false" type="submit">Français</button><input type="hidden" name="authenticity_token" value="FORM-TOKEN" /></form>
+                </div>
+</menu></div>
+          <form class="button_to" method="post" action="/users/sign_out"><input type="hidden" name="_method" value="delete" /><button role="menuitem" class="dropdown-item" data-action="click-&gt;dropdown#toggle" data-turbo="false" type="submit">
+            <span class="icon icon--small icon--light" aria-hidden="true">exit_to_app</span>
+            <span>Uitloggen</span>
+</button><input type="hidden" name="authenticity_token" value="FORM-TOKEN" /></form>        </nav>
+      </div>
+    </div>
+</menu></div>
+    </section>
+  </nav>
+</header>
+
+
+    
+
+
+
+    <main id="main-content" class="main-content mdc-layout-grid p-6"><div class="d-flex flex-column gap-4">
+  <div class="f3 text-title">Mijn planning</div>
+
+
+  <turbo-frame id="calendar">
+    <div class="d-flex flex-column gap-2">
+      <div class="d-flex flex-justify-between flex-items-center">
+        <div>
+        </div>
+
+        <div class="d-flex flex-items-center flex-justify-end gap-3">
+
+          <a data-turbo-frame="_top" class="button-icon-secondary button-icon--small" aria-label="Vorige week" href="/my/schedule?date=2026-11-24">chevron_left</a>
+
+          <div class="f4">Week 49</div>
+
+          <a data-turbo-frame="_top" class="button-icon-secondary button-icon--small" aria-label="Volgende week" href="/my/schedule?date=2026-12-08">chevron_right</a>
+        </div>
+      </div>
+
+      <div style="display: grid; grid-template-areas: 'headers' 'events';">
+        <div
+          style="display: grid; grid-row: headers / events; grid-column: 1; grid-template-columns: repeat(7, 1fr);"
+        >
+            <div class="calendar-day"></div>
+            <div class="calendar-day"></div>
+            <div class="calendar-day"></div>
+            <div class="calendar-day"></div>
+            <div class="calendar-day"></div>
+            <div class="calendar-day"></div>
+            <div class="calendar-day"></div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(7, 1fr); grid-area: headers;">
+
+            <div style="position: relative">
+                <div style="position: absolute; top: 8px; left: 8px; z-index: 1;">
+                  <span class="calendar-month-title">november 2026</span>
+                </div>
+
+              <div class="calendar-day-title">
+                zo 29
+              </div>
+            </div>
+
+            <div style="position: relative">
+
+              <div class="calendar-day-title">
+                ma 30
+              </div>
+            </div>
+
+            <div style="position: relative">
+                <div style="position: absolute; top: 8px; left: 8px; z-index: 1;">
+                  <span class="calendar-month-title">december 2026</span>
+                </div>
+
+              <div class="calendar-day-title calendar-day-title--today">
+                di 1
+              </div>
+            </div>
+
+            <div style="position: relative">
+
+              <div class="calendar-day-title">
+                wo 2
+              </div>
+            </div>
+
+            <div style="position: relative">
+
+              <div class="calendar-day-title">
+                do 3
+              </div>
+            </div>
+
+            <div style="position: relative">
+
+              <div class="calendar-day-title">
+                vr 4
+              </div>
+            </div>
+
+            <div style="position: relative">
+
+              <div class="calendar-day-title">
+                za 5
+              </div>
+            </div>
+        </div>
+
+        <div style="display: grid; grid-area: events;">
+          <div
+            style="display: grid; grid-row: 1; grid-column: 1; grid-template-rows: repeat(calc(24 * 4), 1px); grid-template-columns: repeat(7, 1fr); row-gap: 8px; position: relative;"
+            data-controller="calendar--now-line"
+            data-calendar--now-line-start-of-week-value="2026-11-29T00:00:00+01:00"
+            data-calendar--now-line-row-height-value="1"
+          >
+            <div data-calendar--now-line-target="line" class="calendar-now-line">
+              <span data-calendar--now-line-target="timeLabel" class="calendar-now-line__label">
+                <span data-calendar--now-line-target="hours"></span>
+
+                <span data-calendar--now-line-target="colon" class="calendar-now-line__colon">
+                  :
+                </span>
+
+                <span data-calendar--now-line-target="minutes"></span>
+              </span>
+            </div>
+
+            
+          </div>
+
+          <div style="display: grid; grid-template-columns: repeat(7, 1fr); row-gap: 8px;">
+            <div
+  style="grid-column: 1;
+         grid-column-end: 6;
+         min-width: 0;"
+>
+  <div class="dropdown" data-controller="dropdown" data-dropdown-placement-value="top" style="width: 100%;">
+    <button
+      type="button"
+      class="
+        calendar-event calendar-event--starts-before-week calendar-event--assignment
+      "
+      data-action="click->dropdown#toggle click@window->dropdown#hide"
+      aria-haspopup="menu"
+    >
+      <div class="calendar-event__front">
+        <div class="f6 d-flex flex-items-center gap-1">
+          <div
+            class="calendar-event__time truncate"
+            data-controller="tooltip"
+            aria-label="23 nov-3 dec"
+          >
+            23 nov-3 dec
+          </div>
+
+          <div class="f6 truncate" data-controller="tooltip" aria-label="TN ICT Propedeuse BC1 september  / Zwolle - Infrastructuur - DP17 - Layer 3 Ontwerp">
+            TN ICT Propedeuse BC1 september  / Zwolle - Infrastructuur - DP17 - Layer 3 Ontwerp
+          </div>
+        </div>
+      </div>
+
+      <div class="calendar-event__back"></div>
+    </button>
+
+    
+<menu class="dropdown-menu hidden" role="menu" data-dropdown-target="menu" data-cy="dropdown-menu">
+  <nav class="dropdown-list">
+      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1947973">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              23 nov, 09:00-do, 3 dec, 17:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Infrastructuur - DP17 - Layer 3 Ontwerp</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-11-23 09:00:00 +0100"
+            data-assignment--timer-end-at-value="2026-12-03 17:00:00 +0100"
+          ></div>
+        </div>
+</a>  </nav>
+</menu>
+</div></div>
+<div
+  style="grid-column: 2;
+         grid-column-end: 9;
+         min-width: 0;"
+>
+  <div class="dropdown" data-controller="dropdown" data-dropdown-placement-value="top" style="width: 100%;">
+    <button
+      type="button"
+      class="
+        calendar-event calendar-event--stacked calendar-event--ends-after-week calendar-event--assignment
+      "
+      data-action="click->dropdown#toggle click@window->dropdown#hide"
+      aria-haspopup="menu"
+    >
+      <div class="calendar-event__front">
+        <div class="f6 d-flex flex-items-center gap-1">
+          <div
+            class="calendar-event__time truncate"
+            data-controller="tooltip"
+            aria-label="30 nov-18 dec"
+          >
+            30 nov-18 dec
+          </div>
+
+          <div class="f6 truncate" data-controller="tooltip" aria-label="3 toetsen">
+            3 toetsen
+          </div>
+        </div>
+      </div>
+
+      <div class="calendar-event__back"></div>
+    </button>
+
+    
+<menu class="dropdown-menu hidden" role="menu" data-dropdown-target="menu" data-cy="dropdown-menu">
+  <nav class="dropdown-list">
+      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1947974">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              30 nov, 09:00-15 dec, 17:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Infrastructuur - DP18 - IP Plan</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-11-30 09:00:00 +0100"
+            data-assignment--timer-end-at-value="2026-12-15 17:00:00 +0100"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1947976">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              30 nov, 09:00-18 dec, 17:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Infrastructuur - DP19 - Simulatie Packet Tracer</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-11-30 09:00:00 +0100"
+            data-assignment--timer-end-at-value="2026-12-18 17:00:00 +0100"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1947977">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              30 nov, 09:00-18 dec, 17:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Infrastructuur - DP20 - Adviespresentatie</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-11-30 09:00:00 +0100"
+            data-assignment--timer-end-at-value="2026-12-18 17:00:00 +0100"
+          ></div>
+        </div>
+</a>  </nav>
+</menu>
+</div></div>
+<div
+  style="grid-column: 3;
+         grid-column-end: 9;
+         min-width: 0;"
+>
+  <div class="dropdown" data-controller="dropdown" data-dropdown-placement-value="top" style="width: 100%;">
+    <button
+      type="button"
+      class="
+        calendar-event calendar-event--stacked calendar-event--ends-after-week calendar-event--publication
+      "
+      data-action="click->dropdown#toggle click@window->dropdown#hide"
+      aria-haspopup="menu"
+    >
+      <div class="calendar-event__front">
+        <div class="f6 d-flex flex-items-center gap-1">
+          <div
+            class="calendar-event__time truncate"
+            data-controller="tooltip"
+            aria-label="1 dec, 2026-31 aug, 2027"
+          >
+            1 dec, 2026-31 aug, 2027
+          </div>
+
+          <div class="f6 truncate" data-controller="tooltip" aria-label="2 publicaties">
+            2 publicaties
+          </div>
+        </div>
+      </div>
+
+      <div class="calendar-event__back"></div>
+    </button>
+
+    
+<menu class="dropdown-menu hidden" role="menu" data-dropdown-target="menu" data-cy="dropdown-menu">
+  <nav class="dropdown-list">
+      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1947974">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              1 dec, 16:25-di, 8 dec, 16:25
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Infrastructuur - DP18 - IP Plan</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-12-01 16:25:00 +0100"
+            data-assignment--timer-end-at-value="2026-12-08 16:25:00 +0100"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1947971">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              1 dec, 15:23-31 aug, 2027, 15:23
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle -Infrastructuur - DP16 - Requirementsanalyse Casus B</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-12-01 15:23:00 +0100"
+            data-assignment--timer-end-at-value="2027-08-31 15:23:00 +0200"
+          ></div>
+        </div>
+</a>  </nav>
+</menu>
+</div></div>
+<div
+  style="grid-column: 1;
+         grid-column-end: 9;
+         min-width: 0;"
+>
+  <div class="dropdown" data-controller="dropdown" data-dropdown-placement-value="top" style="width: 100%;">
+    <button
+      type="button"
+      class="
+        calendar-event calendar-event--stacked calendar-event--starts-before-week calendar-event--ends-after-week calendar-event--all-week calendar-event--publication
+      "
+      data-action="click->dropdown#toggle click@window->dropdown#hide"
+      aria-haspopup="menu"
+    >
+      <div class="calendar-event__front">
+        <div class="f6 d-flex flex-items-center gap-1">
+          <div
+            class="calendar-event__time truncate"
+            data-controller="tooltip"
+            aria-label="8 sep, 2026-1 sep, 2027"
+          >
+            8 sep, 2026-1 sep, 2027
+          </div>
+
+          <div class="f6 truncate" data-controller="tooltip" aria-label="14 publicaties">
+            14 publicaties
+          </div>
+        </div>
+      </div>
+
+      <div class="calendar-event__back"></div>
+    </button>
+
+    
+<menu class="dropdown-menu hidden" role="menu" data-dropdown-target="menu" data-cy="dropdown-menu">
+  <nav class="dropdown-list">
+      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1947973">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              26 nov, 14:49-2 juli, 2027, 23:59
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Infrastructuur - DP17 - Layer 3 Ontwerp</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-11-26 14:49:00 +0100"
+            data-assignment--timer-end-at-value="2027-07-02 23:59:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1869927">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              21 okt, 11:56-5 juli, 2027, 11:56
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Gebruikersinteractie - DP5b - Usability testing: testuitvoering</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-10-21 11:56:00 +0200"
+            data-assignment--timer-end-at-value="2027-07-05 11:56:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1947011">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              16 nov, 10:21-31 aug, 2027, 10:21
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Organisatieprocessen - DP14 - CGI Koppeling informatievoorziening</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-11-16 10:21:00 +0100"
+            data-assignment--timer-end-at-value="2027-08-31 10:21:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1869517">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              8 sep, 15:15-1 sep, 2027, 00:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Gebruikersinteractie - DP2 - Customer Journey</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-09-08 15:15:00 +0200"
+            data-assignment--timer-end-at-value="2027-09-01 00:00:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1869556">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              8 sep, 16:59-1 sep, 2027, 00:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Gebruikersinteractie - DP3 - Low-fidelity wireflows</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-09-08 16:59:00 +0200"
+            data-assignment--timer-end-at-value="2027-09-01 00:00:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1869508">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              13 sep, 12:44-1 sep, 2027, 00:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Gebruikersinteractie - DP1 – User persona</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-09-13 12:44:00 +0200"
+            data-assignment--timer-end-at-value="2027-09-01 00:00:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1869675">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              17 sep, 12:17-1 sep, 2027, 00:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Gebruikersinteractie - DP4 - Klikbare wireframes</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-09-17 12:17:00 +0200"
+            data-assignment--timer-end-at-value="2027-09-01 00:00:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1869926">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              17 sep, 16:32-1 sep, 2027, 00:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Gebruikersinteractie - DP5a - Usability testing: testscript</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-09-17 16:32:00 +0200"
+            data-assignment--timer-end-at-value="2027-09-01 00:00:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1874288">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              1 okt, 15:56-1 sep, 2027, 00:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Persoonlijk leiderschap - DP0.1 - Jij als user persona</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-10-01 15:56:00 +0200"
+            data-assignment--timer-end-at-value="2027-09-01 00:00:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1872482">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              2 okt, 14:55-1 sep, 2027, 00:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Software - DP7 - Ontwerp en Testplan</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-10-02 14:55:00 +0200"
+            data-assignment--timer-end-at-value="2027-09-01 00:00:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1872543">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              2 okt, 16:50-1 sep, 2027, 00:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Software - DP8 - Aftekenen voortgang applicatie</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-10-02 16:50:00 +0200"
+            data-assignment--timer-end-at-value="2027-09-01 00:00:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1872458">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              2 okt, 16:51-1 sep, 2027, 00:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Software - DP6 - Requirements</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-10-02 16:51:00 +0200"
+            data-assignment--timer-end-at-value="2027-09-01 00:00:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1869927">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              7 okt, 14:12-1 sep, 2027, 00:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Gebruikersinteractie - DP5b - Usability testing: testuitvoering</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-10-07 14:12:00 +0200"
+            data-assignment--timer-end-at-value="2027-09-01 00:00:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1872546">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              8 okt, 12:23-1 sep, 2027, 00:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Software - DP10 - Eindpresentatie</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-10-08 12:23:00 +0200"
+            data-assignment--timer-end-at-value="2027-09-01 00:00:00 +0200"
+          ></div>
+        </div>
+</a>      <a class="dropdown-item" style="max-width: 100%;" data-turbo-frame="_top" href="/routing/assignments/1872545">
+        <div class="d-flex flex-justify-between flex-items-center flex-grow gap-2">
+          <div class="d-flex flex-column flex-grow" style="min-width: 0;">
+            <div class="calendar-event__time">
+              9 okt, 12:42-1 sep, 2027, 00:00
+
+            </div>
+
+            <div class="f6 d-flex flex-items-center gap-1">
+                <span>Toetsinzage:</span>
+
+              <div>TN ICT Propedeuse BC1 september </div>
+              <span class="icon icon--small icon--light" aria-hidden="true">chevron_right</span>
+
+              <div>Zwolle - Software - DP9 - CGI Codekwaliteit</div>
+            </div>
+          </div>
+
+          <div
+            data-controller="assignment--timer"
+            data-assignment--timer-start-at-value="2026-10-09 12:42:00 +0200"
+            data-assignment--timer-end-at-value="2027-09-01 00:00:00 +0200"
+          ></div>
+        </div>
+</a>  </nav>
+</menu>
+</div></div>
+
+          </div>
+        </div>
+      </div>
+
+      <div class="d-flex flex-justify-center flex-items-center gap-3 calendar-legend">
+        <div class="d-flex flex-items-center gap-2">
+          <div class="event-legend-icon event-legend-icon--assignment"></div>
+          <div class="text-body">Toets</div>
+        </div>
+
+        <div class="d-flex flex-items-center gap-2">
+          <div class="event-legend-icon event-legend-icon--publication"></div>
+          <div class="text-body">Toetsinzage</div>
+        </div>
+      </div>
+    </div>
+  </turbo-frame>
+</div>
+</main>
+
+    <button
+      type="button"
+      class="button-tertiary button-tertiary--back-to-top hidden"
+      data-controller="scroll-to-top"
+      data-action="click->scroll-to-top#backToTop"
+    >
+      <span class="icon">arrow_upward</span>
+      Terug naar boven
+    </button>
+
+    
+
+    <div
+  data-version="v20.1.1"
+  data-revision="f568722c01"
+>
+  <!-- v20.1.1 -->
+  <!-- f568722c01 -->
+</div>
+
+
+    <div><div
+  class="d-none"
+  data-js-i18n
+  data-default-locale="en"
+  data-locale="nl"
+></div>
+</div>
+  </body>
+</html>
