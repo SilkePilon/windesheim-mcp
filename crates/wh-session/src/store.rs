@@ -91,14 +91,7 @@ impl SessionFile {
 
     /// Take the lock if it is free right now (used where we cannot await, such as `Drop`).
     pub(crate) fn try_lock_now(&self) -> Result<Option<LockGuard>, SessionError> {
-        if let Some(dir) = self.lock_path.parent() {
-            create_private_dir(dir)?;
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&self.lock_path)?;
+        let file = open_lock_file(&self.lock_path)?;
         match file.try_lock() {
             Ok(()) => Ok(Some(LockGuard { _file: file })),
             Err(TryLockError::WouldBlock) => Ok(None),
@@ -108,14 +101,7 @@ impl SessionFile {
 
     /// Exclusive lock across processes; polls every 50 ms until `wait` has passed.
     pub async fn lock(&self, wait: Duration) -> Result<LockGuard, SessionError> {
-        if let Some(dir) = self.lock_path.parent() {
-            create_private_dir(dir)?;
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&self.lock_path)?;
+        let file = open_lock_file(&self.lock_path)?;
         let deadline = Instant::now() + wait;
         loop {
             match file.try_lock() {
@@ -134,6 +120,18 @@ impl SessionFile {
     }
 }
 
+/// Open (creating it, and its private directory) the lock file at `path`.
+fn open_lock_file(path: &Path) -> Result<File, SessionError> {
+    if let Some(dir) = path.parent() {
+        create_private_dir(dir)?;
+    }
+    Ok(OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?)
+}
+
 /// `login.lock` in the state dir: held for the whole interactive login, so only one login (one
 /// 2FA push) runs at a time across processes, while the session lock stays free. Everything
 /// else fails fast with [`SessionError::LoginInProgress`] while it is held.
@@ -148,16 +146,15 @@ impl LoginLock {
         }
     }
 
-    fn try_lock(&self) -> Result<Option<LockGuard>, SessionError> {
-        if let Some(dir) = self.path.parent() {
-            create_private_dir(dir)?;
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&self.path)?;
-        match file.try_lock() {
+    /// Shared (a check) or exclusive (a login) lock, without waiting.
+    fn try_lock(&self, shared: bool) -> Result<Option<LockGuard>, SessionError> {
+        let file = open_lock_file(&self.path)?;
+        let locked = if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        match locked {
             Ok(()) => Ok(Some(LockGuard { _file: file })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(e)) => Err(e.into()),
@@ -169,7 +166,7 @@ impl LoginLock {
     pub async fn acquire(&self, wait: Duration) -> Result<LockGuard, SessionError> {
         let deadline = Instant::now() + wait;
         loop {
-            if let Some(guard) = self.try_lock()? {
+            if let Some(guard) = self.try_lock(false)? {
                 return Ok(guard);
             }
             if Instant::now() >= deadline {
@@ -180,9 +177,9 @@ impl LoginLock {
     }
 
     /// `LoginInProgress` while a login holds the lock; otherwise `Ok` (the lock is released
-    /// again at once).
+    /// again at once). Takes the lock shared, so ordinary calls never trip each other.
     pub fn check(&self) -> Result<(), SessionError> {
-        match self.try_lock()? {
+        match self.try_lock(true)? {
             Some(_guard) => Ok(()),
             None => Err(SessionError::LoginInProgress),
         }
@@ -414,6 +411,16 @@ mod tests {
         drop(guard);
         b.check().unwrap();
         b.acquire(Duration::from_millis(50)).await.unwrap();
+    }
+
+    #[test]
+    fn login_checks_do_not_trip_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = LoginLock::new(dir.path());
+        let b = LoginLock::new(dir.path());
+        let _shared = a.try_lock(true).unwrap().unwrap();
+        b.check().unwrap();
+        assert!(b.try_lock(false).unwrap().is_none());
     }
 
     #[test]

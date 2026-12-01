@@ -1231,6 +1231,7 @@ async fn a_running_login_makes_everything_else_fail_fast() {
         timeout: Duration::from_secs(4),
         max_code_attempts: 3,
     };
+    let second_rec = Rec::default();
     let first = m.login(&rec, &opts);
     let others = async {
         for _ in 0..300 {
@@ -1241,10 +1242,13 @@ async fn a_running_login_makes_everything_else_fail_fast() {
         }
         assert_eq!(*rec.0.lock().unwrap(), vec!["79".to_string()]);
         let started = std::time::Instant::now();
-        let second = m.login(&Rec::default(), &opts).await;
+        let second = m.login(&second_rec, &opts).await;
         let status = m.status().await;
         let ensure = m.ensure(Source::Ans).await;
         let with = m.with_session(Source::Ans, |_site| async { Ok(()) }).await;
+        let once = m
+            .with_session_once(Source::Ans, |_site| async { Ok(()) })
+            .await;
         let logout = m.logout(false).await;
         // the session lock itself is free while the login waits for the 2FA
         let session_lock = wh_session::SessionFile::new(dir.path())
@@ -1256,12 +1260,13 @@ async fn a_running_login_makes_everything_else_fail_fast() {
             status.map(|_| ()),
             ensure,
             with.map(|_| ()),
+            once.map(|_| ()),
             logout,
             session_lock.is_ok(),
             took,
         )
     };
-    let (first, (second, status, ensure, with, logout, session_lock_free, took)) =
+    let (first, (second, status, ensure, with, once, logout, session_lock_free, took)) =
         tokio::join!(first, others);
     assert!(
         matches!(
@@ -1275,6 +1280,7 @@ async fn a_running_login_makes_everything_else_fail_fast() {
         ("status", status),
         ("ensure", ensure),
         ("with_session", with),
+        ("with_session_once", once),
         ("logout", logout),
     ] {
         assert!(
@@ -1285,11 +1291,156 @@ async fn a_running_login_makes_everything_else_fail_fast() {
     assert!(session_lock_free);
     // one second of grace for the second login, everything else at once
     assert!(took < Duration::from_secs(2), "{took:?}");
-    // the second login started no 2FA of its own
+    // the second login started no 2FA of its own: no prompt, one single credentials POST
     assert_eq!(*rec.0.lock().unwrap(), vec!["79".to_string()]);
+    assert!(second_rec.0.lock().unwrap().is_empty());
+    let posts = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            r.method.as_str() == "POST"
+                && r.url.path() == "/adfs/ls/"
+                && String::from_utf8_lossy(&r.body).contains("Password")
+        })
+        .count();
+    assert_eq!(posts, 1, "one login, one credentials POST");
     // after the login ended, calls work again
     assert!(!matches!(
         m.ensure(Source::Ans).await,
         Err(SessionError::LoginInProgress)
     ));
+}
+
+/// A manager with a known session key (so tests can read the file) and optionally a password.
+fn keyed_manager(
+    server: &MockServer,
+    dir: &std::path::Path,
+    password: bool,
+) -> SessionManager<MemoryStore> {
+    let secrets = MemoryStore::default();
+    secrets.set(wh_session::SESSION_KEY, &KEY).unwrap();
+    if password {
+        secrets.set(&password_key(ACCOUNT), b"pw").unwrap();
+    }
+    SessionManager::new(
+        secrets,
+        dir,
+        Endpoints::for_base(&server.uri().parse().unwrap()),
+        ACCOUNT.into(),
+    )
+}
+
+fn short_2fa() -> AdfsOptions {
+    AdfsOptions {
+        poll_interval: Duration::from_millis(20),
+        timeout: Duration::from_secs(1),
+        max_code_attempts: 3,
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_waited_for_the_session_lock_still_sees_the_login() {
+    let server = MockServer::start().await;
+    mount_unapproved_login(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = keyed_manager(&server, dir.path(), true);
+    let held = wh_session::SessionFile::new(dir.path())
+        .lock(Duration::from_millis(100))
+        .await
+        .unwrap();
+    let with = m.with_session(Source::Ans, |_site| async { Ok(()) });
+    let logout = m.logout(false);
+    let (rec, opts) = (Rec::default(), short_2fa());
+    let login = m.login(&rec, &opts);
+    let release = async {
+        // the login has taken login.lock and waits for the session lock by now
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(held);
+    };
+    let (with, logout, login, ()) = tokio::join!(with, logout, login, release);
+    assert!(
+        matches!(with, Err(SessionError::LoginInProgress)),
+        "{with:?}"
+    );
+    assert!(
+        matches!(logout, Err(SessionError::LoginInProgress)),
+        "{logout:?}"
+    );
+    assert!(
+        matches!(
+            login,
+            Err(SessionError::Auth(wh_auth::AuthError::MfaTimeout(_)))
+        ),
+        "{login:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_login_still_saves_its_cookies() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/saml/surf/index"))
+        .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("adfs_login.html", &base)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .respond_with(
+            html(fixture("adfs_mfa_number.html", &base))
+                .insert_header("set-cookie", "MSISAuth=pending; Path=/adfs"),
+        )
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = keyed_manager(&server, dir.path(), true);
+    let rec = Rec::default();
+    let opts = AdfsOptions {
+        poll_interval: Duration::from_millis(20),
+        timeout: Duration::from_secs(10),
+        max_code_attempts: 3,
+    };
+    let cancelled = async {
+        let login = m.login(&rec, &opts);
+        let seen = async {
+            while rec.0.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            r = login => panic!("login ended: {r:?}"),
+            () = seen => {}
+        }
+    };
+    cancelled.await;
+    assert!(saved_cookies(dir.path()).contains("MSISAuth"));
+    // and the login lock is free again
+    m.login(&Rec::default(), &short_2fa()).await.ok();
+}
+
+#[tokio::test]
+async fn a_login_without_a_password_leaves_the_session_file_alone() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = wh_session::SessionData {
+        cookies: String::new(),
+        mijn_token: Some(expired_token(Some("rt"))),
+        logged_in_at: Some(7),
+    };
+    wh_session::SessionFile::new(dir.path())
+        .save(&KEY, &data)
+        .unwrap();
+    let m = keyed_manager(&server, dir.path(), false);
+    let r = m.login(&Rec::default(), &short_2fa()).await;
+    assert!(matches!(r, Err(SessionError::NoPassword)), "{r:?}");
+    let loaded = wh_session::SessionFile::new(dir.path()).load(&KEY).unwrap();
+    assert_eq!(loaded.logged_in_at, Some(7));
+    assert!(loaded.mijn_token.is_some());
 }

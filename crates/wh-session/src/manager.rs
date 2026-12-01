@@ -228,7 +228,7 @@ impl<S: SecretStore> Drop for Saving<'_, S> {
 }
 
 /// A login's working state. The session lock is not held while it lives; it is taken briefly
-/// for each save. Dropped before `finish`, it saves once more (best effort), so the cookies of
+/// for each save. Dropped with unsaved changes, it saves once more (best effort), so the cookies of
 /// a cancelled login survive.
 struct LoginState<'a, S: SecretStore> {
     manager: &'a SessionManager<S>,
@@ -242,7 +242,9 @@ impl<S: SecretStore> LoginState<'_, S> {
     /// Save cookies and data under the session lock.
     async fn save(&mut self) -> Result<(), SessionError> {
         let _guard = self.manager.file.lock(LOCK_WAIT).await?;
-        self.write()
+        self.write()?;
+        self.done = true;
+        Ok(())
     }
 
     fn write(&mut self) -> Result<(), SessionError> {
@@ -361,10 +363,12 @@ impl<S: SecretStore> SessionManager<S> {
         self.key_file.load_or_create()
     }
 
-    /// Lock and load the session; fails fast while an interactive login runs.
+    /// Lock and load the session; fails fast while an interactive login runs. The login lock is
+    /// checked under the session lock: a call that waited for the session lock must not run
+    /// between a login's load and its save.
     async fn open(&self) -> Result<Open, SessionError> {
-        self.login_lock.check()?;
         let guard = self.file.lock(LOCK_WAIT).await?;
+        self.login_lock.check()?;
         let key = self.key()?;
         let data = self.file.load(&key)?;
         Self::open_with(guard, key, data)
@@ -405,6 +409,8 @@ impl<S: SecretStore> SessionManager<S> {
         opts: &AdfsOptions,
     ) -> Result<Vec<SourceStatus>, SessionError> {
         let _login = self.login_lock.acquire(LOGIN_LOCK_WAIT).await?;
+        // before anything is loaded or saved: no password must not touch the session file
+        let creds = self.credentials()?;
         let key = self.key()?;
         let data = self.load_for_login(&key).await?;
         let http = Http::new(jar_from_json(&data.cookies)?)?;
@@ -415,7 +421,6 @@ impl<S: SecretStore> SessionManager<S> {
             http,
             done: false,
         };
-        let creds = self.credentials()?;
         let mode = Mode::Interactive {
             creds: &creds,
             handler,
@@ -430,6 +435,8 @@ impl<S: SecretStore> SessionManager<S> {
         // save even on failure: a half-finished ADFS session is still useful for a retry
         open.save().await?;
         ans?;
+        // the jar changes again below
+        open.done = false;
 
         let silent = Mode::<NoInteraction>::Silent;
         let bs = login_brightspace(&open.http, &self.ep, &silent)
@@ -447,7 +454,6 @@ impl<S: SecretStore> SessionManager<S> {
             Err(e) => SourceState::from_auth(&Err(e)),
         };
         open.save().await?;
-        open.done = true;
         Ok(vec![
             SourceStatus {
                 source: Source::Ans,
@@ -759,8 +765,8 @@ impl<S: SecretStore> SessionManager<S> {
     /// Remove the session file under the session lock, so a concurrent login cannot resurrect it.
     pub async fn logout(&self, forget_password: bool) -> Result<(), SessionError> {
         // a running login would write the session again when it finishes
-        self.login_lock.check()?;
         let _guard = self.file.lock(LOCK_WAIT).await?;
+        self.login_lock.check()?;
         self.file.remove()?;
         if forget_password {
             self.secrets.delete(&password_key(&self.account))?;
