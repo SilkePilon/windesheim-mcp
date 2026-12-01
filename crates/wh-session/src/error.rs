@@ -15,6 +15,8 @@ pub enum SessionError {
         "the session file is corrupt or was encrypted with another key; run `windesheim-mcp logout` (or log in again) to reset it"
     )]
     Corrupt,
+    #[error("{0}")]
+    Config(String),
     #[error("no account configured; run `windesheim-mcp setup`")]
     NoAccount,
     #[error("no password stored; run `windesheim-mcp setup`")]

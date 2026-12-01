@@ -55,8 +55,14 @@ impl Config {
     }
 
     pub fn load(paths: &Paths) -> Result<Self, SessionError> {
-        match std::fs::read(Self::path(paths)) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| SessionError::Corrupt),
+        let path = Self::path(paths);
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+                SessionError::Config(format!(
+                    "config file {} is not valid JSON: {e}",
+                    path.display()
+                ))
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
@@ -112,5 +118,20 @@ mod tests {
         };
         cfg.save(&paths).unwrap();
         assert_eq!(Config::load(&paths).unwrap(), cfg);
+    }
+
+    #[test]
+    fn invalid_config_json_is_a_config_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::in_dir(dir.path());
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
+        std::fs::write(paths.config_dir.join("config.json"), b"{ account: ").unwrap();
+        let err = Config::load(&paths).unwrap_err();
+        let SessionError::Config(msg) = &err else {
+            panic!("{err:?}")
+        };
+        assert!(msg.contains("config.json"), "{msg}");
+        assert!(msg.contains("is not valid JSON"), "{msg}");
+        assert!(err.to_string().contains("is not valid JSON"), "{err}");
     }
 }
