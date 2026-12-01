@@ -344,6 +344,9 @@ async fn login_wait_without_a_login_is_idle_and_logout_removes_the_session() {
 struct CodeClient {
     asked: Arc<std::sync::Mutex<Vec<String>>>,
     decline: bool,
+    cancel: bool,
+    /// Never answer the form.
+    hang: bool,
 }
 
 impl rmcp::ClientHandler for CodeClient {
@@ -363,6 +366,14 @@ impl rmcp::ClientHandler for CodeClient {
         _context: rmcp::service::RequestContext<RoleClient>,
     ) -> Result<rmcp::model::ElicitResult, rmcp::ErrorData> {
         self.asked.lock().unwrap().push(format!("{request:?}"));
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        if self.cancel {
+            return Ok(rmcp::model::ElicitResult::new(
+                rmcp::model::ElicitationAction::Cancel,
+            ));
+        }
         if self.decline {
             return Ok(rmcp::model::ElicitResult::new(
                 rmcp::model::ElicitationAction::Decline,
@@ -443,7 +454,7 @@ async fn login_wait_returns_at_once_for_a_step_nobody_has_seen() {
     // the first request is slow, so `login` gives up waiting before the number is known
     Mock::given(method("GET"))
         .and(path("/saml/surf/index"))
-        .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ").set_delay(Duration::from_millis(600)))
+        .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ").set_delay(Duration::from_secs(1)))
         .with_priority(1)
         .mount(&server)
         .await;
@@ -464,7 +475,27 @@ async fn login_wait_returns_at_once_for_a_step_nobody_has_seen() {
 
     let result = call(&client, "login", json!({})).await;
     assert_eq!(structured(&result)["state"], "working");
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    // The job polls only after it published the number: wait for the first poll request. No
+    // client call has reported the number meanwhile (`status` does not).
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let polled = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .any(|r| String::from_utf8_lossy(&r.body).contains("Context=CTX-REDACTED"));
+        if polled {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "no poll request");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        structured(&call(&client, "status", json!({})).await)["login_in_progress"],
+        true
+    );
 
     let started = std::time::Instant::now();
     let result = call(&client, "login_wait", json!({})).await;
@@ -472,9 +503,58 @@ async fn login_wait_returns_at_once_for_a_step_nobody_has_seen() {
     assert_eq!(out["state"], "approve_number", "{out}");
     assert_eq!(out["number"], "79");
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_millis(500),
         "login_wait blocked for {:?}",
         started.elapsed()
     );
     client.cancel().await.unwrap();
+}
+
+/// `login` against the SMS page with a client whose form answer is `handler`'s; short timeouts.
+async fn login_with_unhelpful_client(handler: CodeClient) -> (Value, Duration) {
+    let server = MockServer::start().await;
+    mount_login(&server, "adfs_mfa_sms.html").await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = opts();
+    options.adfs.timeout = Duration::from_secs(1);
+    options.step_wait = Duration::from_secs(2);
+    let client = connect_with(manager(&server, dir.path()), options, handler).await;
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        client.call_tool(CallToolRequestParams::new("login")),
+    )
+    .await
+    .expect("login hung")
+    .unwrap();
+    let elapsed = started.elapsed();
+    let out = structured(&result).clone();
+    client.cancel().await.ok();
+    (out, elapsed)
+}
+
+#[tokio::test]
+async fn cancelled_elicitation_does_not_hang_login() {
+    let handler = CodeClient {
+        cancel: true,
+        ..CodeClient::default()
+    };
+    let (out, elapsed) = login_with_unhelpful_client(handler).await;
+    assert_eq!(out["state"], "code_required", "{out}");
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+}
+
+#[tokio::test]
+async fn unanswered_elicitation_does_not_hang_login() {
+    let handler = CodeClient {
+        hang: true,
+        ..CodeClient::default()
+    };
+    let (out, elapsed) = login_with_unhelpful_client(handler).await;
+    // either the request timed out (code_required, use login_code) or the job gave up first
+    assert!(
+        matches!(out["state"].as_str(), Some("code_required" | "failed")),
+        "{out}"
+    );
+    assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
 }
