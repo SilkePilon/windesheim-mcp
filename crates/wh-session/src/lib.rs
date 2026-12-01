@@ -1,1 +1,11 @@
-//! Part of windesheim-mcp v2. See docs/superpowers/specs/2026-12-01-windesheim-mcp-v2-design.md.
+//! Credentials, the encrypted shared session, and the re-authentication ladder (spec §6).
+
+pub mod error;
+pub mod paths;
+pub mod secrets;
+pub mod store;
+
+pub use error::SessionError;
+pub use paths::{Config, Paths, normalize_account};
+pub use secrets::{KeyringStore, MemoryStore, SESSION_KEY, SecretStore, password_key};
+pub use store::{LockGuard, SessionData, SessionFile};

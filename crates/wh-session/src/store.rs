@@ -1,0 +1,231 @@
+//! Encrypted session file (XChaCha20-Poly1305, key in the keychain) plus a lock file, so several
+//! server processes share one session (spec §6.2). Format: `WHS1` | 24-byte nonce | ciphertext.
+
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use chacha20poly1305::aead::{Aead, Generate, Key, KeyInit};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use serde::{Deserialize, Serialize};
+use wh_auth::TokenSet;
+
+use crate::error::SessionError;
+
+const MAGIC: &[u8; 4] = b"WHS1";
+const NONCE_LEN: usize = 24;
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionData {
+    /// cookie_store JSON (see `wh_http::jar_to_json`).
+    pub cookies: String,
+    pub mijn_token: Option<TokenSet>,
+    pub logged_in_at: Option<u64>,
+}
+
+impl std::fmt::Debug for SessionData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionData")
+            .field(
+                "cookies",
+                &format_args!("\"<redacted {} bytes>\"", self.cookies.len()),
+            )
+            .field("mijn_token", &self.mijn_token)
+            .field("logged_in_at", &self.logged_in_at)
+            .finish()
+    }
+}
+
+pub struct SessionFile {
+    path: PathBuf,
+    lock_path: PathBuf,
+}
+
+/// Holds the exclusive lock until dropped.
+pub struct LockGuard {
+    _file: File,
+}
+
+impl SessionFile {
+    pub fn new(dir: &Path) -> Self {
+        Self {
+            path: dir.join("session.bin"),
+            lock_path: dir.join("session.lock"),
+        }
+    }
+
+    pub fn exists(&self) -> bool {
+        self.path.exists()
+    }
+
+    pub fn load(&self, key: &[u8; 32]) -> Result<SessionData, SessionError> {
+        let bytes = match std::fs::read(&self.path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SessionData::default()),
+            Err(e) => return Err(e.into()),
+        };
+        let plain = decrypt(key, &bytes)?;
+        serde_json::from_slice(&plain).map_err(|_| SessionError::Corrupt)
+    }
+
+    pub fn save(&self, key: &[u8; 32], data: &SessionData) -> Result<(), SessionError> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let plain = serde_json::to_vec(data).map_err(|_| SessionError::Corrupt)?;
+        let tmp = self.path.with_extension("tmp");
+        write_private(&tmp, &encrypt(key, &plain)?)?;
+        std::fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+
+    pub fn remove(&self) -> Result<(), SessionError> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Exclusive lock across processes; polls every 50 ms until `wait` has passed.
+    pub async fn lock(&self, wait: Duration) -> Result<LockGuard, SessionError> {
+        if let Some(dir) = self.lock_path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&self.lock_path)?;
+        let deadline = Instant::now() + wait;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(LockGuard { _file: file }),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(SessionError::LockTimeout(
+                        self.lock_path.display().to_string(),
+                    ));
+                }
+                Err(TryLockError::Error(e)) => return Err(e.into()),
+            }
+        }
+    }
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut opts = OpenOptions::new();
+    opts.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+fn cipher(key: &[u8; 32]) -> Result<XChaCha20Poly1305, SessionError> {
+    let key = Key::<XChaCha20Poly1305>::try_from(&key[..]).map_err(|_| SessionError::Corrupt)?;
+    Ok(XChaCha20Poly1305::new(&key))
+}
+
+fn encrypt(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>, SessionError> {
+    let nonce = XNonce::generate();
+    let ct = cipher(key)?
+        .encrypt(&nonce, plain)
+        .map_err(|_| SessionError::Corrupt)?;
+    let mut out = Vec::with_capacity(MAGIC.len() + NONCE_LEN + ct.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(nonce.as_slice());
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+
+fn decrypt(key: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>, SessionError> {
+    if bytes.len() < MAGIC.len() + NONCE_LEN || &bytes[..MAGIC.len()] != MAGIC {
+        return Err(SessionError::Corrupt);
+    }
+    let nonce = XNonce::try_from(&bytes[MAGIC.len()..MAGIC.len() + NONCE_LEN])
+        .map_err(|_| SessionError::Corrupt)?;
+    cipher(key)?
+        .decrypt(&nonce, &bytes[MAGIC.len() + NONCE_LEN..])
+        .map_err(|_| SessionError::Corrupt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    const KEY: [u8; 32] = [7; 32];
+
+    #[test]
+    fn roundtrip_and_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = SessionFile::new(dir.path());
+        assert_eq!(file.load(&KEY).unwrap(), SessionData::default());
+        let data = SessionData {
+            cookies: "[]".into(),
+            mijn_token: None,
+            logged_in_at: Some(42),
+        };
+        file.save(&KEY, &data).unwrap();
+        assert_eq!(file.load(&KEY).unwrap(), data);
+        let raw = std::fs::read(dir.path().join("session.bin")).unwrap();
+        assert_eq!(&raw[..4], b"WHS1");
+        assert!(!String::from_utf8_lossy(&raw).contains("logged_in_at"));
+    }
+
+    #[test]
+    fn wrong_key_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = SessionFile::new(dir.path());
+        file.save(&KEY, &SessionData::default()).unwrap();
+        assert!(matches!(file.load(&[8; 32]), Err(SessionError::Corrupt)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = SessionFile::new(dir.path());
+        file.save(&KEY, &SessionData::default()).unwrap();
+        let mode = std::fs::metadata(dir.path().join("session.bin"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[tokio::test]
+    async fn second_lock_waits_then_times_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = SessionFile::new(dir.path());
+        let b = SessionFile::new(dir.path());
+        let guard = a.lock(Duration::from_secs(1)).await.unwrap();
+        assert!(matches!(
+            b.lock(Duration::from_millis(120)).await,
+            Err(SessionError::LockTimeout(_))
+        ));
+        drop(guard);
+        b.lock(Duration::from_millis(120)).await.unwrap();
+    }
+
+    #[test]
+    fn debug_redacts_cookies() {
+        let data = SessionData {
+            cookies: "SECRET-COOKIE-VALUE".into(),
+            mijn_token: None,
+            logged_in_at: Some(1),
+        };
+        let shown = format!("{data:?}");
+        assert!(!shown.contains("SECRET-COOKIE-VALUE"));
+        assert!(shown.contains("<redacted 19 bytes>"));
+    }
+}
