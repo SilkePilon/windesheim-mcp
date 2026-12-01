@@ -22,6 +22,8 @@ pub enum LoginState {
     AnswerCall,
     /// A verification code is needed: call `login_code`.
     CodeRequired,
+    /// Every source already works or renews without 2FA; no login was started.
+    AlreadyLoggedIn,
     Done,
     Failed,
 }
@@ -93,6 +95,19 @@ impl LoginOutput {
             LoginState::Idle,
             "No login is running in this server. Call `login` to start one.",
         )
+    }
+
+    /// `login` without `force` while every source works: nothing was started.
+    pub fn already_logged_in(status: &Status) -> Self {
+        Self {
+            sources: status.sources.iter().map(SourceOut::from).collect(),
+            ..Self::new(
+                LoginState::AlreadyLoggedIn,
+                "Already logged in: every source works or renews without 2FA, so no login was \
+                 started. Call `login` with `force: true` only to log in again with 2FA (that \
+                 ends the student's Ans session in the browser).",
+            )
+        }
     }
 
     pub fn from_progress(progress: &Progress) -> Self {

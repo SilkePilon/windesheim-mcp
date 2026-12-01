@@ -623,3 +623,75 @@ async fn an_unanswered_code_form_is_given_up_after_the_elicitation_cap() {
     assert_eq!(structured(&result)["state"], "done");
     client.cancel().await.unwrap();
 }
+
+/// A manager whose stored session has a valid mijn token (Ans and Brightspace answer per mock).
+fn logged_in_manager(server: &MockServer, dir: &std::path::Path) -> Result<Manager, String> {
+    const KEY: [u8; 32] = [7; 32];
+    let store: DynStore = Arc::new(MemoryStore::default());
+    store.set(&password_key(ACCOUNT), b"pw").unwrap();
+    store.set(wh_session::SESSION_KEY, &KEY).unwrap();
+    let data = wh_session::SessionData {
+        cookies: String::new(),
+        mijn_token: Some(wh_auth::TokenSet {
+            access_token: "at".into(),
+            refresh_token: Some("rt".into()),
+            expires_at: wh_auth::entra::now() + 3600,
+            scope: "s".into(),
+        }),
+        logged_in_at: Some(1),
+    };
+    wh_session::SessionFile::new(dir).save(&KEY, &data).unwrap();
+    Ok(SessionManager::new(
+        store,
+        dir,
+        Endpoints::for_base(&server.uri().parse().unwrap()),
+        ACCOUNT.into(),
+    ))
+}
+
+#[tokio::test]
+async fn login_while_every_source_works_does_not_log_in_again_unless_forced() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/my/results"))
+        .respond_with(html("results".into()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/d2l/api/lp/1.43/users/whoami"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{\"Identifier\":\"1\"}"))
+        .mount(&server)
+        .await;
+    mount_login(&server, "adfs_mfa_number.html").await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = connect(logged_in_manager(&server, dir.path())).await;
+
+    let result = call(&client, "login", json!({})).await;
+    let out = structured(&result);
+    assert_eq!(out["state"], "already_logged_in", "{out}");
+    assert!(out["message"].as_str().unwrap().contains("force"), "{out}");
+    let states: Vec<&str> = out["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["active", "active", "active"], "{out}");
+    // no login was started (it would end the student's Ans session in the browser)
+    let started = |reqs: &[wiremock::Request]| {
+        reqs.iter()
+            .any(|r| r.url.path() == "/saml/surf/index" || r.url.path() == "/adfs/ls/")
+    };
+    assert!(!started(&server.received_requests().await.unwrap()));
+    assert_eq!(
+        structured(&call(&client, "login_wait", json!({})).await)["state"],
+        "idle"
+    );
+
+    // `force: true` logs in again with 2FA
+    let result = call(&client, "login", json!({ "force": true })).await;
+    let out = structured(&result);
+    assert_eq!(out["state"], "approve_number", "{out}");
+    assert!(started(&server.received_requests().await.unwrap()));
+    client.cancel().await.unwrap();
+}

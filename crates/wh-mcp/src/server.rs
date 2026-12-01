@@ -11,7 +11,7 @@ use rmcp::{ServerHandler, ServiceExt, elicit_safe, schemars, tool, tool_handler,
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use wh_auth::AdfsOptions;
-use wh_session::SessionError;
+use wh_session::{SessionError, SourceState};
 
 use crate::Manager;
 use crate::errors::session_error_text;
@@ -86,6 +86,14 @@ impl std::fmt::Debug for CodeArgs {
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct LoginArgs {
+    /// Log in again with 2FA even when every source works (default: false). A new login ends
+    /// the student's Ans session in the browser.
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct LogoutArgs {
     /// Also remove the stored password (default: keep it).
     #[serde(default)]
@@ -140,7 +148,9 @@ impl WhServer {
         description = "Log in to Windesheim with 2FA. Starts the login (or reports the one \
                        already running) and returns as soon as the student has to act: a number \
                        to enter in Microsoft Authenticator, a sign-in to approve, a phone call to \
-                       answer, or a verification code. Then call `login_wait`.",
+                       answer, or a verification code. Then call `login_wait`. When every source \
+                       already works it returns `already_logged_in` without a new login, unless \
+                       `force` is true.",
         annotations(
             title = "Log in to Windesheim",
             read_only_hint = false,
@@ -149,8 +159,23 @@ impl WhServer {
             open_world_hint = true
         )
     )]
-    async fn login(&self, ctx: RequestContext<RoleServer>) -> Result<Json<LoginOutput>, String> {
+    async fn login(
+        &self,
+        Parameters(args): Parameters<LoginArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<LoginOutput>, String> {
         let manager = self.manager()?.clone();
+        // a new login would end the student's Ans session in the browser: not without need
+        if !args.force
+            && !self.own_login_running().await
+            && let Ok(status) = manager.status().await
+            && status
+                .sources
+                .iter()
+                .all(|s| matches!(s.state, SourceState::Active | SourceState::Renewable))
+        {
+            return Ok(Json(LoginOutput::already_logged_in(&status)));
+        }
         let job = {
             let mut slot = self.inner.job.lock().await;
             match slot.as_ref() {
