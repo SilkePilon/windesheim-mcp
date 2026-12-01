@@ -15,13 +15,27 @@ use crate::error::AuthError;
 
 const MAX_STEPS: usize = 15;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenSet {
     pub access_token: String,
     pub refresh_token: Option<String>,
     /// Unix seconds.
     pub expires_at: u64,
     pub scope: String,
+}
+
+impl std::fmt::Debug for TokenSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenSet")
+            .field("access_token", &"<redacted>")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("expires_at", &self.expires_at)
+            .field("scope", &self.scope)
+            .finish()
+    }
 }
 
 impl TokenSet {
@@ -55,7 +69,7 @@ fn pkce() -> Pkce {
 }
 
 /// The `$Config` object Microsoft's login pages embed.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct EstsConfig {
     pgid: Option<String>,
     #[serde(rename = "urlPost")]
@@ -190,7 +204,7 @@ pub async fn refresh(
     client: &EntraClient,
     refresh_token: &str,
 ) -> Result<TokenSet, AuthError> {
-    token_request(
+    let mut set = token_request(
         http,
         ep,
         client,
@@ -199,7 +213,12 @@ pub async fn refresh(
             ("refresh_token".into(), refresh_token.into()),
         ],
     )
-    .await
+    .await?;
+    // Entra does not always rotate the refresh token; keep the one we have.
+    if set.refresh_token.is_none() {
+        set.refresh_token = Some(refresh_token.to_string());
+    }
+    Ok(set)
 }
 
 #[derive(Deserialize)]
@@ -237,5 +256,29 @@ async fn token_request(
             resp.error.unwrap_or_default(),
             resp.error_description.unwrap_or_default()
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_redacts_tokens() {
+        let t = TokenSet {
+            access_token: "SECRET-ACCESS".into(),
+            refresh_token: Some("SECRET-REFRESH".into()),
+            expires_at: 42,
+            scope: "sc".into(),
+        };
+        let d = format!("{t:?}");
+        assert!(
+            !d.contains("SECRET-ACCESS") && !d.contains("SECRET-REFRESH"),
+            "{d}"
+        );
+        assert!(
+            d.contains("<redacted>") && d.contains("42") && d.contains("sc"),
+            "{d}"
+        );
     }
 }

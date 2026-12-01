@@ -1,6 +1,9 @@
 mod common;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::*;
+use sha2::{Digest, Sha256};
 use wh_auth::entra::{authorize, refresh};
 use wh_auth::{AuthError, Endpoints, Mode, NoInteraction};
 use wh_http::Http;
@@ -79,6 +82,33 @@ async fn silent_authorize_passes_interrupts_and_redeems_code() {
     assert_eq!(tok.access_token, "AT");
     assert_eq!(tok.refresh_token.as_deref(), Some("RT"));
     assert!(tok.valid_for(3000));
+
+    let reqs = server.received_requests().await.unwrap();
+    let authorize_req = reqs
+        .iter()
+        .find(|r| r.url.path() == "/tenant/oauth2/v2.0/authorize")
+        .expect("authorize request");
+    let challenge = authorize_req
+        .url
+        .query_pairs()
+        .find(|(k, _)| k == "code_challenge")
+        .map(|(_, v)| v.into_owned())
+        .expect("code_challenge");
+    let token_req = reqs
+        .iter()
+        .find(|r| r.url.path() == "/tenant/oauth2/v2.0/token")
+        .expect("token request");
+    let verifier = url::form_urlencoded::parse(&token_req.body)
+        .find(|(k, _)| k == "code_verifier")
+        .map(|(_, v)| v.into_owned())
+        .expect("code_verifier");
+    assert!(
+        verifier.len() >= 43,
+        "verifier too short: {}",
+        verifier.len()
+    );
+    let expected = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    assert_eq!(challenge, expected);
 }
 
 #[tokio::test]
@@ -157,4 +187,21 @@ async fn token_error_is_reported() {
         matches!(&err, AuthError::Token(m) if m.starts_with("invalid_grant")),
         "{err:?}"
     );
+}
+
+#[tokio::test]
+async fn refresh_keeps_old_refresh_token_when_not_rotated() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/tenant/oauth2/v2.0/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "token_type": "Bearer", "access_token": "AT2", "expires_in": 3600, "scope": "s"
+        })))
+        .mount(&server)
+        .await;
+    let ep = Endpoints::for_base(&server.uri().parse().unwrap());
+    let http = Http::with_empty_jar().unwrap();
+    let tok = refresh(&http, &ep, &ep.mijn, "OLD").await.unwrap();
+    assert_eq!(tok.access_token, "AT2");
+    assert_eq!(tok.refresh_token.as_deref(), Some("OLD"));
 }
