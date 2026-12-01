@@ -49,7 +49,8 @@ pub enum AdfsPage {
     NotRegistered(String),
     /// Any other ADFS error page (`#errorMessage`).
     ServerError(String),
-    /// `#errorText` on a form page: wrong password, wrong code or a denied push.
+    /// `#errorText` on a form page: wrong password, wrong code or a denied push (or, before any
+    /// password was sent, an error of the login form itself; the login decides which).
     Error(String),
     /// The SURFsecureID adapter (`ADFS.SCSA`) took over.
     SurfSecureId,

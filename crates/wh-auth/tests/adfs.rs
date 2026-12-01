@@ -966,3 +966,35 @@ async fn empty_code_is_never_submitted() {
             .all(|b| !b.contains("VerificationCode")),
     );
 }
+
+#[tokio::test]
+async fn an_error_on_the_login_form_before_the_password_is_a_login_form_error() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    // ADFS shows its login form with an error before we sent anything (e.g. a locked account)
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("adfs_wrong_password.html", &base)))
+        .mount(&server)
+        .await;
+    let http = Http::with_empty_jar().unwrap();
+    let (c, o, rec) = (creds(), fast(), Recorder::default());
+    let err = complete(
+        &http,
+        start(&server, &http).await,
+        &Mode::Interactive {
+            creds: &c,
+            handler: &rec,
+            opts: &o,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, AuthError::AdfsError(ref m) if m.contains("Onjuiste")),
+        "{err:?}"
+    );
+    // neither a password nor anything else was posted
+    let reqs = server.received_requests().await.unwrap();
+    assert!(reqs.iter().all(|r| r.method.as_str() == "GET"), "{reqs:?}");
+}

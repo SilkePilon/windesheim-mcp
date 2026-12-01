@@ -290,7 +290,13 @@ pub async fn complete<H: MfaHandler>(
             // also a poll response that carries `#errorText` (the classifier puts the error before
             // the number), so a denied push ends the login instead of polling on
             AdfsPage::Error(msg) => {
-                return Err(if last_was_credentials && !from_poll {
+                return Err(if !sent_password {
+                    // nothing of ours was rejected yet (e.g. a locked account or a server-side
+                    // problem shown on the login form): neither a wrong password nor a 2FA denial
+                    AuthError::AdfsError(format!(
+                        "the login form showed an error before the password was sent: {msg}"
+                    ))
+                } else if last_was_credentials && !from_poll {
                     AuthError::WrongPassword(msg)
                 } else {
                     AuthError::MfaDenied(msg)
