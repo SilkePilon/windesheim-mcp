@@ -157,50 +157,58 @@ async fn ensure_without_sso_returns_login_required() {
     assert!(matches!(err, SessionError::LoginRequired), "{err:?}");
 }
 
-#[tokio::test]
-async fn login_reports_every_source() {
-    let server = MockServer::start().await;
+async fn mount_login_mocks(server: &MockServer) {
     let base = server.uri();
     Mock::given(method("GET"))
         .and(path("/saml/surf/index"))
         .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ"))
-        .mount(&server)
+        .mount(server)
         .await;
     Mock::given(method("GET"))
         .and(path("/adfs/ls/"))
         .respond_with(html(fixture("adfs_login.html", &base)))
-        .mount(&server)
+        .mount(server)
         .await;
     Mock::given(method("POST"))
         .and(path("/adfs/ls/"))
         .and(body_string_contains("Password=pw"))
         .respond_with(html(fixture("adfs_mfa_number.html", &base)))
-        .mount(&server)
+        .mount(server)
         .await;
     Mock::given(method("POST"))
         .and(path("/adfs/ls/"))
         .and(body_string_contains("Context="))
         .respond_with(html(fixture("autopost_saml.html", &base)))
-        .mount(&server)
+        .mount(server)
         .await;
     Mock::given(method("POST"))
         .and(path("/surf/consume"))
         .respond_with(redirect("/"))
-        .mount(&server)
+        .mount(server)
         .await;
     Mock::given(method("GET"))
         .and(path("/"))
         .respond_with(html("ans".into()))
-        .mount(&server)
+        .mount(server)
         .await;
-    // Brightspace and Entra are not mocked: wiremock answers 404, which must become an error state.
-    let dir = tempfile::tempdir().unwrap();
-    let rec = Rec::default();
-    let opts = AdfsOptions {
+}
+
+fn fast_opts() -> AdfsOptions {
+    AdfsOptions {
         poll_interval: Duration::from_millis(10),
         timeout: Duration::from_secs(5),
         max_code_attempts: 3,
-    };
+    }
+}
+
+#[tokio::test]
+async fn login_reports_every_source() {
+    let server = MockServer::start().await;
+    mount_login_mocks(&server).await;
+    // Brightspace and Entra are not mocked: wiremock answers 404, which must become an error state.
+    let dir = tempfile::tempdir().unwrap();
+    let rec = Rec::default();
+    let opts = fast_opts();
     let report = manager(&server, dir.path())
         .login(&rec, &opts)
         .await
@@ -263,11 +271,81 @@ async fn logout_removes_session_and_optionally_password() {
     let m = manager(&server, dir.path());
     m.ensure(Source::Ans).await.unwrap();
     assert!(dir.path().join("session.bin").exists());
-    m.logout(false).unwrap();
+    m.logout(false).await.unwrap();
     assert!(!dir.path().join("session.bin").exists());
     assert!(m.credentials().is_ok());
-    m.logout(true).unwrap();
+    m.logout(true).await.unwrap();
     if std::env::var_os("WINDESHEIM_PASSWORD").is_none() {
         assert!(matches!(m.credentials(), Err(SessionError::NoPassword)));
     }
+}
+
+#[tokio::test]
+async fn logout_waits_for_the_session_lock() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager(&server, dir.path());
+    std::fs::write(dir.path().join("session.bin"), b"x").unwrap();
+    let guard = wh_session::store::SessionFile::new(dir.path())
+        .lock(Duration::from_secs(1))
+        .await
+        .unwrap();
+    let mut task = Box::pin(m.logout(false));
+    let early = tokio::time::timeout(Duration::from_millis(300), &mut task).await;
+    assert!(early.is_err(), "logout finished while the lock was held");
+    assert!(dir.path().join("session.bin").exists());
+    drop(guard);
+    task.await.unwrap();
+    assert!(!dir.path().join("session.bin").exists());
+}
+
+#[tokio::test]
+async fn login_recovers_from_a_corrupt_session_file() {
+    let server = MockServer::start().await;
+    mount_login_mocks(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("session.bin"), b"garbage garbage garbage").unwrap();
+    let m = manager(&server, dir.path());
+    assert!(matches!(
+        m.ensure(Source::Ans).await,
+        Err(SessionError::Corrupt)
+    ));
+    let report = m.login(&Rec::default(), &fast_opts()).await.unwrap();
+    assert_eq!(report[0].state, SourceState::Active);
+}
+
+struct Shared(std::sync::Arc<MemoryStore>);
+impl SecretStore for Shared {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, SessionError> {
+        self.0.get(key)
+    }
+    fn set(&self, key: &str, value: &[u8]) -> Result<(), SessionError> {
+        self.0.set(key, value)
+    }
+    fn delete(&self, key: &str) -> Result<(), SessionError> {
+        self.0.delete(key)
+    }
+}
+
+#[tokio::test]
+async fn ensure_persists_cookies_when_a_probe_fails() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/my/results"))
+        .respond_with(html("r".into()))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = std::sync::Arc::new(MemoryStore::default());
+    let ep = Endpoints::for_base(&server.uri().parse().unwrap());
+    let m = SessionManager::new(Shared(secrets.clone()), dir.path(), ep, ACCOUNT.into());
+    m.ensure(Source::Ans).await.unwrap();
+    let before = std::fs::read(dir.path().join("session.bin")).unwrap();
+    // same session and key, but the site is unreachable: the probe errors
+    let dead = Endpoints::for_base(&"http://127.0.0.1:1".parse().unwrap());
+    let m2 = SessionManager::new(Shared(secrets), dir.path(), dead, ACCOUNT.into());
+    assert!(m2.ensure(Source::Ans).await.is_err());
+    // the file is rewritten (fresh nonce) even though the probe failed
+    let after = std::fs::read(dir.path().join("session.bin")).unwrap();
+    assert_ne!(before, after);
 }

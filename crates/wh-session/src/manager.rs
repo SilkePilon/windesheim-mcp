@@ -145,6 +145,10 @@ impl<S: SecretStore> SessionManager<S> {
         let guard = self.file.lock(LOCK_WAIT).await?;
         let key = self.key()?;
         let data = self.file.load(&key)?;
+        Self::open_with(guard, key, data)
+    }
+
+    fn open_with(guard: LockGuard, key: [u8; 32], data: SessionData) -> Result<Open, SessionError> {
         let http = Http::new(jar_from_json(&data.cookies)?)?;
         Ok(Open {
             _guard: guard,
@@ -166,7 +170,14 @@ impl<S: SecretStore> SessionManager<S> {
         handler: &H,
         opts: &AdfsOptions,
     ) -> Result<Vec<SourceStatus>, SessionError> {
-        let mut open = self.open().await?;
+        // a corrupt or undecryptable session file must not block re-authentication
+        let mut open = match self.open().await {
+            Err(SessionError::Corrupt) => {
+                let guard = self.file.lock(LOCK_WAIT).await?;
+                Self::open_with(guard, self.key()?, SessionData::default())?
+            }
+            other => other?,
+        };
         let creds = self.credentials()?;
         let ans = login_ans(
             &open.http,
@@ -217,25 +228,26 @@ impl<S: SecretStore> SessionManager<S> {
     pub async fn ensure(&self, source: Source) -> Result<(), SessionError> {
         let mut open = self.open().await?;
         let silent = Mode::<NoInteraction>::Silent;
-        let result = match source {
-            Source::Ans => {
-                if self.probe_ans(&open.http).await? {
-                    Ok(())
-                } else {
-                    login_ans(&open.http, &self.ep, &silent).await
-                }
-            }
-            Source::Brightspace => {
-                if self.probe_brightspace(&open.http).await? {
-                    Ok(())
-                } else {
-                    login_brightspace(&open.http, &self.ep, &silent).await
-                }
-            }
-            Source::Mijn => self.ensure_mijn(&mut open).await,
+        let result: Result<(), SessionError> = match source {
+            Source::Ans => match self.probe_ans(&open.http).await {
+                Ok(true) => Ok(()),
+                Ok(false) => login_ans(&open.http, &self.ep, &silent)
+                    .await
+                    .map_err(login_required),
+                Err(e) => Err(e),
+            },
+            Source::Brightspace => match self.probe_brightspace(&open.http).await {
+                Ok(true) => Ok(()),
+                Ok(false) => login_brightspace(&open.http, &self.ep, &silent)
+                    .await
+                    .map_err(login_required),
+                Err(e) => Err(e),
+            },
+            Source::Mijn => self.ensure_mijn(&mut open).await.map_err(login_required),
         };
+        // rotated cookies are kept whatever happened above
         self.persist(&mut open)?;
-        result.map_err(login_required)
+        result
     }
 
     async fn ensure_mijn(&self, open: &mut Open) -> Result<(), AuthError> {
@@ -338,7 +350,9 @@ impl<S: SecretStore> SessionManager<S> {
         })
     }
 
-    pub fn logout(&self, forget_password: bool) -> Result<(), SessionError> {
+    /// Remove the session file under the session lock, so a concurrent login cannot resurrect it.
+    pub async fn logout(&self, forget_password: bool) -> Result<(), SessionError> {
+        let _guard = self.file.lock(LOCK_WAIT).await?;
         self.file.remove()?;
         if forget_password {
             self.secrets.delete(&password_key(&self.account))?;

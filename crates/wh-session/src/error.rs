@@ -11,7 +11,9 @@ pub enum SessionError {
     Keychain(String),
     #[error("session file: {0}")]
     Io(#[from] std::io::Error),
-    #[error("the session file is corrupt or was encrypted with another key")]
+    #[error(
+        "the session file is corrupt or was encrypted with another key; run `windesheim-mcp logout` (or log in again) to reset it"
+    )]
     Corrupt,
     #[error("no account configured; run `windesheim-mcp setup`")]
     NoAccount,
@@ -19,6 +21,8 @@ pub enum SessionError {
     NoPassword,
     #[error("login required: run `windesheim-mcp login` (or call the `login` tool)")]
     LoginRequired,
-    #[error("timed out waiting for the session lock {0}")]
+    #[error(
+        "another windesheim-mcp process is busy with the session (a login may be waiting for your 2FA approval); try again shortly (lock file: {0})"
+    )]
     LockTimeout(String),
 }
