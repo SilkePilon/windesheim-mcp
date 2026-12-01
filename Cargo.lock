@@ -3282,6 +3282,7 @@ dependencies = [
 name = "wh-ans"
 version = "2.0.0-alpha.1"
 dependencies = [
+ "percent-encoding",
  "regex",
  "schemars",
  "scraper",

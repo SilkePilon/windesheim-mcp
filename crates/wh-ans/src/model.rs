@@ -360,3 +360,14 @@ pub struct AssignmentResult {
     /// For `unavailable`: the path Ans led to.
     pub landing: Option<String>,
 }
+
+/// A downloaded file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Downloaded {
+    pub upload_id: u64,
+    /// Absolute path of the new file.
+    pub path: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub content_type: Option<String>,
+}
