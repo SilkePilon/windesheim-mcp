@@ -111,3 +111,183 @@ pub struct Schedule {
     pub previous: Option<String>,
     pub next: Option<String>,
 }
+
+/// Points as Ans shows them: `achieved` / `max`, optionally a percentage (`75%`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Score {
+    pub achieved: String,
+    pub max: String,
+    pub percent: Option<String>,
+}
+
+/// A label and value from a result's summary box (`Ingeleverd op`, `Punten`, `Begonnen op`, …).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Fact {
+    pub label: String,
+    pub value: String,
+}
+
+/// One question (criterion) of a result, with a link to its grading view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Question {
+    /// `1a`, `1b`, …
+    pub code: String,
+    pub title: String,
+    /// The heading the question is listed under (usually the assignment title).
+    pub section: String,
+    pub score: Option<Score>,
+    /// `/…/grading/view/{submission}?nav=result`.
+    pub grading_path: String,
+}
+
+/// A result page (`/results/{id}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ResultPage {
+    pub result_id: u64,
+    pub assignment_id: Option<u64>,
+    pub title: String,
+    /// Every label/value pair of the summary box.
+    pub facts: Vec<Fact>,
+    /// `Ingeleverd op` as Ans shows it (`1 dec, 09:15`).
+    pub submitted_at: Option<String>,
+    /// `Punten`.
+    pub points: Option<Score>,
+    pub questions: Vec<Question>,
+    /// `Som van behaalde punten`.
+    pub total: Option<Score>,
+    /// Notices such as `Geen toetsinzage`.
+    pub notices: Vec<String>,
+    /// `/…/results/{id}/files`.
+    pub files_path: Option<String>,
+}
+
+/// A learning objective of a question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Objective {
+    pub name: String,
+    pub code: String,
+}
+
+/// One level of a question's rubric.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Level {
+    /// `Niet beoordeelbaar`, `In ontwikkeling`, `Op niveau`, `Boven niveau`, `Geen van de bovenstaande`.
+    pub name: String,
+    /// `2 ptn`.
+    pub points: String,
+    pub description: String,
+    /// The level the teacher chose.
+    pub selected: bool,
+    /// The teacher's comments on this level.
+    pub comments: Vec<String>,
+}
+
+/// A question's grading view (`/…/grading/view/{submission}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Grading {
+    pub submission_id: u64,
+    pub result_id: u64,
+    /// The question text.
+    pub question: String,
+    pub objectives: Vec<Objective>,
+    pub score: Option<Score>,
+    /// All rubric levels in Ans' order (empty when the question has no rubric).
+    pub levels: Vec<Level>,
+    /// Teacher comments outside the rubric levels.
+    pub comments: Vec<String>,
+}
+
+/// A file of a result (`/…/results/{id}/files`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AnsFile {
+    /// Download with `ans_download` (`/uploads/{id}/download`).
+    pub upload_id: u64,
+    pub name: String,
+    /// `2026-12-01 09:14:20 +0100`.
+    pub uploaded_at: Option<String>,
+    pub uploaded_by: Option<String>,
+}
+
+/// A file on an assignment's uploads page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Upload {
+    pub upload_id: u64,
+    pub name: String,
+    /// `1 dec, 09:14`.
+    pub uploaded_at: Option<String>,
+}
+
+/// Whether the student has submitted (Ans: "Inleveren") the assignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadState {
+    /// The submit form is there: files can be added and the assignment submitted.
+    Open,
+    /// Ans shows "Ingeleverd".
+    Submitted,
+}
+
+/// A value that must never be printed (form tokens, signatures).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<{} chars>", self.0.len())
+    }
+}
+
+/// The submit form (`…/results/{id}/ready`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadyForm {
+    pub action: String,
+    pub token: Secret,
+    /// Ans renders the button without `disabled`.
+    pub enabled: bool,
+}
+
+/// The object store upload form Ans' Dropzone posts to, and what it tells Ans afterwards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dropzone {
+    /// Absolute object store URL (OpenStack Swift form post).
+    pub action: String,
+    /// The hidden fields in document order (`redirect`, `max_file_size`, `max_file_count`,
+    /// `expires`, `bucket`, `signature`).
+    pub fields: Vec<(String, Secret)>,
+    /// `data-params`: sent to Ans as `upload[…]` after the upload (`assignment_id`, `result_id`,
+    /// `type`).
+    pub params: Vec<(String, String)>,
+    /// Dropzone prefixes the file name with the upload time (`2026-12-01T08:14:18.123Z/`).
+    pub with_timestamp: bool,
+    /// The size limit in MiB (`data-js-size-limit`).
+    pub size_limit_mb: Option<u64>,
+    /// Extensions Ans refuses (`.exe`, …), lowercase.
+    pub blocked_extensions: Vec<String>,
+    /// Where Ans is told about the upload (`data-url`; default `/uploads`).
+    pub upload_url: Option<String>,
+}
+
+impl Dropzone {
+    /// A hidden field's value.
+    pub fn field(&self, name: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.0.as_str())
+    }
+}
+
+/// An assignment's uploads page (`/…/assignments/{id}/uploads`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadsPage {
+    pub assignment_id: u64,
+    pub title: String,
+    /// The result, when Ans shows a "Resultaat" tab.
+    pub result_id: Option<u64>,
+    pub uploads: Vec<Upload>,
+    pub state: UploadState,
+    pub ready: Option<ReadyForm>,
+    pub dropzone: Option<Dropzone>,
+    /// `<meta name="csrf-token">`, sent as `X-CSRF-Token` with Ans' own XHR requests.
+    pub csrf_token: Option<Secret>,
+}

@@ -4,14 +4,27 @@
 mod assignments;
 mod courses;
 mod feed;
+mod files;
+mod grading;
+mod result;
 mod schedule;
+mod uploads;
 
 pub use assignments::assignments;
 pub use courses::courses;
 pub use feed::results_feed;
+pub use files::result_files;
+pub use grading::grading;
+pub use result::result;
 pub use schedule::schedule;
+pub use uploads::uploads;
 
+use std::sync::LazyLock;
+
+use regex::Regex;
 use scraper::{ElementRef, Selector};
+
+use crate::model::Score;
 
 /// A selector from a static string (a typo is a bug, found by the tests).
 pub(crate) fn sel(css: &str) -> Selector {
@@ -46,9 +59,39 @@ pub(crate) fn non_empty(s: String) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+static SCORE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^([0-9]+(?:[.,][0-9]+)?)\s*/\s*([0-9]+(?:[.,][0-9]+)?)(?:\s*\(([^)]*)\))?$")
+        .unwrap_or_else(|e| panic!("static regex: {e}"))
+});
+
+/// `6.0 / 8.0 (75%)` or `2 / 4`; `None` for anything else (no points yet: `-`, empty).
+pub(crate) fn score(text: &str) -> Option<Score> {
+    let c = SCORE.captures(text.trim())?;
+    Some(Score {
+        achieved: c[1].to_owned(),
+        max: c[2].to_owned(),
+        percent: c.get(3).map(|m| m.as_str().trim().to_owned()),
+    })
+}
+
+/// Whether the element has `class` among its classes.
+pub(crate) fn has_class(el: ElementRef<'_>, class: &str) -> bool {
+    el.value().classes().any(|c| c == class)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scores() {
+        let s = score("6.0 / 8.0 (75%)").unwrap();
+        assert_eq!((s.achieved.as_str(), s.max.as_str()), ("6.0", "8.0"));
+        assert_eq!(s.percent.as_deref(), Some("75%"));
+        assert_eq!(score("2 / 4").unwrap().percent, None);
+        assert_eq!(score("- / 4"), None);
+        assert_eq!(score(""), None);
+    }
 
     #[test]
     fn ids_after_a_segment() {
