@@ -32,9 +32,13 @@ pub enum AuthError {
 }
 
 fn saved_note(dump: &Option<Box<PageDump>>) -> String {
-    match dump.as_ref().and_then(|d| d.saved_to.as_ref()) {
-        Some(path) => format!(" (redacted page saved to {})", path.display()),
-        None => String::new(),
+    let Some(dump) = dump else {
+        return String::new();
+    };
+    match (&dump.saved_to, &dump.save_failed) {
+        (Some(path), _) => format!(" (redacted page saved to {})", path.display()),
+        (None, Some(kind)) => format!(" (could not save debug page: {kind})"),
+        (None, None) => String::new(),
     }
 }
 

@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use wh_auth::{AuthError, PageDump};
 
-use crate::store::{create_private_dir, write_private};
+use crate::store::{create_private_dir, create_private_new};
 
 /// How many dumps are kept; older ones are removed.
 pub const KEEP_DUMPS: usize = 20;
@@ -23,21 +23,25 @@ pub fn save_dump(state_dir: &Path, dump: &PageDump, detail: &str) -> std::io::Re
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    // zero-padded, so names sort by age
-    let mut n = 0u32;
-    let mut path = dir.join(format!("login-{millis:013}-{n:03}.html"));
-    while path.exists() {
-        n += 1;
-        path = dir.join(format!("login-{millis:013}-{n:03}.html"));
-    }
     let header = format!(
         "<!-- windesheim-mcp debug dump, secrets redacted\n     url: {}\n     status: {}\n     detail: {} -->\n",
         dump.url,
         dump.status,
         detail.replace("--", "- -"),
     );
-    write_private(&path, format!("{header}{}", dump.html).as_bytes())?;
-    prune(&dir)?;
+    let bytes = format!("{header}{}", dump.html);
+    // zero-padded, so names sort by age; create_new never overwrites an existing dump
+    let mut n = 0u32;
+    let path = loop {
+        let path = dir.join(format!("login-{millis:013}-{n:03}.html"));
+        match create_private_new(&path, bytes.as_bytes()) {
+            Ok(()) => break path,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(e) => return Err(e),
+        }
+    };
+    // the dump is saved; failing to tidy up older ones must not lose its path
+    let _ = prune(&dir);
     Ok(path)
 }
 
@@ -67,7 +71,10 @@ pub fn save_error_dump(state_dir: &Path, err: AuthError) -> AuthError {
             detail,
             dump: Some(mut dump),
         } if dump.saved_to.is_none() => {
-            dump.saved_to = save_dump(state_dir, &dump, &detail).ok();
+            match save_dump(state_dir, &dump, &detail) {
+                Ok(path) => dump.saved_to = Some(path),
+                Err(e) => dump.save_failed = Some(format!("{:?}", e.kind())),
+            }
             AuthError::SiteChanged {
                 url,
                 detail,
@@ -88,6 +95,7 @@ mod tests {
             status: 200,
             html: html.into(),
             saved_to: None,
+            save_failed: None,
         }
     }
 
@@ -149,5 +157,52 @@ mod tests {
             save_error_dump(dir.path(), AuthError::LoginRequired),
             AuthError::LoginRequired
         ));
+    }
+
+    #[test]
+    fn a_failing_save_is_named_in_the_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("state");
+        std::fs::write(&blocker, "file, not dir").unwrap();
+        let err = AuthError::SiteChanged {
+            url: "u".into(),
+            detail: "d".into(),
+            dump: Some(Box::new(dump("<p>x</p>"))),
+        };
+        let err = save_error_dump(&blocker, err);
+        let text = err.to_string();
+        assert!(text.contains("(could not save debug page: "), "{text}");
+    }
+
+    #[test]
+    fn colliding_names_are_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = save_dump(dir.path(), &dump("first"), "d").unwrap();
+        // occupy the next suffix of whatever millisecond a call lands in is racy; instead pre-fill
+        // many dumps and check every one survives with its own content
+        let mut all = vec![(a, "first".to_owned())];
+        for i in 0..10 {
+            let body = format!("body{i}");
+            all.push((save_dump(dir.path(), &dump(&body), "d").unwrap(), body));
+        }
+        for (p, body) in &all {
+            assert!(std::fs::read_to_string(p).unwrap().ends_with(body.as_str()));
+        }
+        let unique: std::collections::HashSet<_> = all.iter().map(|(p, _)| p).collect();
+        assert_eq!(unique.len(), all.len());
+    }
+
+    #[test]
+    fn a_failing_prune_keeps_the_saved_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let debug = debug_dir(dir.path());
+        std::fs::create_dir_all(&debug).unwrap();
+        // sorts oldest, so prune tries to remove it, and remove_file fails on a directory
+        std::fs::create_dir(debug.join("login-0000000000000-000.html")).unwrap();
+        for i in 0..KEEP_DUMPS {
+            std::fs::write(debug.join(format!("login-0000000000001-{i:03}.html")), "x").unwrap();
+        }
+        let path = save_dump(dir.path(), &dump("new"), "d").unwrap();
+        assert!(path.exists());
     }
 }
