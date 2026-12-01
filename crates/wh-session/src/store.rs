@@ -71,7 +71,7 @@ impl SessionFile {
 
     pub fn save(&self, key: &[u8; 32], data: &SessionData) -> Result<(), SessionError> {
         if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
+            create_private_dir(dir)?;
         }
         let plain = serde_json::to_vec(data).map_err(|_| SessionError::Corrupt)?;
         let tmp = self.path.with_extension("tmp");
@@ -91,7 +91,7 @@ impl SessionFile {
     /// Exclusive lock across processes; polls every 50 ms until `wait` has passed.
     pub async fn lock(&self, wait: Duration) -> Result<LockGuard, SessionError> {
         if let Some(dir) = self.lock_path.parent() {
-            std::fs::create_dir_all(dir)?;
+            create_private_dir(dir)?;
         }
         let file = OpenOptions::new()
             .create(true)
@@ -116,7 +116,19 @@ impl SessionFile {
     }
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// `create_dir_all`, but directories it creates are owner-only (0700) on unix.
+pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut opts = OpenOptions::new();
     opts.create(true).truncate(true).write(true);
     #[cfg(unix)]
@@ -201,6 +213,29 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn created_state_dir_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let saved = dir.path().join("a").join("state");
+        SessionFile::new(&saved)
+            .save(&KEY, &SessionData::default())
+            .unwrap();
+        assert_eq!(mode(&saved), 0o700);
+        let locked = dir.path().join("b").join("state");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let guard = rt
+            .block_on(SessionFile::new(&locked).lock(Duration::from_secs(1)))
+            .unwrap();
+        drop(guard);
+        assert_eq!(mode(&locked), 0o700);
     }
 
     #[tokio::test]
