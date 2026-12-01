@@ -13,4 +13,14 @@ Design: [docs/superpowers/specs/2026-12-01-windesheim-mcp-v2-design.md](docs/sup
     cargo clippy --workspace --all-targets -- -D warnings
     cargo run -p windesheim-mcp -- --help
 
+### Try the login (phase 1)
+
+    cargo run -p windesheim-mcp -- setup     # student number + password (OS keychain)
+    cargo run -p windesheim-mcp -- login     # approve the 2FA number in Microsoft Authenticator
+    cargo run -p windesheim-mcp -- status
+    cargo run -p windesheim-mcp -- doctor
+
+Set `WINDESHEIM_DEBUG_LOGIN=1` to print one diagnostic line per login step (no secrets).
+Live test (needs a prior login): `cargo test -p wh-session --features live --test live -- --nocapture`
+
 Unofficial student project. Not affiliated with or endorsed by Windesheim, Ans or D2L.

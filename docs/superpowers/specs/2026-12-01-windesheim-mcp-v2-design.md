@@ -76,8 +76,11 @@ Browser user agent: a current Firefox UA string. All flows below worked end to e
    SURFnet TFA). POST `AuthMethod=AzureMfaAuthentication`.
 4. The MFA page holds the 2-digit number (`#validationEntropyNumber`, fallback: lone 2-digit text node) and a
    `form#loginForm` with `AuthMethod`, `Context`, `complete=False`, `__EVENTTARGET`.
-5. Poll: re-POST that form every 3 s. After approval the response contains an auto-submit form with `SAMLResponse`
-   (approved after ~7 polls in the spike). Timeout 150 s.
+5. Poll like the page's own JavaScript (`AutoSubmit()`): every 2.5 s POST **only** `AuthMethod` and `Context` to the
+   page URL, taking the new `#context` from each response. When a response has `#complete` = `True`, submit the
+   original `loginForm` (still `complete=False`) with the newest Context; that answers with the `SAMLResponse`
+   auto-post. Timeout 150 s. Re-posting the *whole* form on every poll makes ADFS start new MFA pushes (found in
+   phase 1 live test, 2026-12-01); the spike happened to work because it was approved quickly.
 6. Follow auto-submit forms: ADFS → `engine.surfconext.nl/authentication/sp/consume-assertion` →
    `ans.app/saml/surf/consume` → logged in.
 7. Code variant (TOTP/hardware token): `#verificationCodeInput` + `#signInButton`, error text in `#errorText`,
@@ -255,4 +258,7 @@ Each phase gets its own implementation plan.
 - `bs_submit`: confirm the Valence dropbox submission endpoint works with session cookies (needs XSRF token?).
 - `sources` enum values for `schedule` and which personal-message query arguments are required (`userMessages`
   needs `windesheimId`).
-- Exact ADFS SSO lifetime (measure during phase 1).
+- Exact ADFS SSO lifetime: full login at 2026-12-01 21:52; re-check `windesheim-mcp status` after several hours
+  and record when Ans/Brightspace switch to `login required`.
+- Phase 1 live test (2026-12-01): ADFS login with number matching, Ans, Brightspace and mijn.windesheim all active
+  without a browser; Brightspace needed no SURFconext choice after the Ans login.
