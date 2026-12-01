@@ -22,10 +22,12 @@ who set up this server. Sessions renew without 2FA whenever possible. When a too
 required, call `login`. Its result says what the student must do: enter `number` in Microsoft \
 Authenticator (tell them the number right away), approve the sign-in, answer a phone call, or \
 give a verification code. Then call `login_wait` until `state` is `done` or `failed` (each call \
-waits up to a minute). When `state` is `code_required`, ask the student for the code and call \
-`login_code`. Never ask for the Windesheim password: `windesheim-mcp setup` stores it.";
+waits up to 45 seconds). When `state` is `code_required`, ask the student for the code and call \
+`login_code`; a client that supports forms shows the student a code form right away. The number \
+also appears as a desktop notification. Never ask for the Windesheim password: `windesheim-mcp \
+setup` stores it.";
 
-const NO_ACCOUNT: &str =
+pub const NO_ACCOUNT: &str =
     "no Windesheim account is configured; the student runs `windesheim-mcp setup` in a terminal";
 
 #[derive(Debug, Clone)]
@@ -45,13 +47,14 @@ impl Default for ServerOptions {
             adfs: AdfsOptions::default(),
             notify: true,
             step_wait: Duration::from_secs(25),
-            wait: Duration::from_secs(60),
+            wait: Duration::from_secs(45),
         }
     }
 }
 
 struct Inner {
-    manager: Option<Arc<Manager>>,
+    /// `Err`: why there is no manager (no account, broken config); every tool says so.
+    manager: Result<Arc<Manager>, String>,
     opts: ServerOptions,
     /// The current or last login job of this server.
     job: Mutex<Option<Arc<LoginJob>>>,
@@ -63,10 +66,18 @@ pub struct WhServer {
     inner: Arc<Inner>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Deserialize, schemars::JsonSchema)]
 pub struct CodeArgs {
     /// The verification code from the authenticator app, hardware token or text message.
     pub code: String,
+}
+
+impl std::fmt::Debug for CodeArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodeArgs")
+            .field("code", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -77,17 +88,26 @@ pub struct LogoutArgs {
 }
 
 /// The form asked through elicitation when the login needs a code.
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CodeInput {
     /// Verification code (6 digits)
     pub code: String,
 }
 elicit_safe!(CodeInput);
 
+impl std::fmt::Debug for CodeInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodeInput")
+            .field("code", &"<redacted>")
+            .finish()
+    }
+}
+
 #[tool_router]
 impl WhServer {
-    /// `manager` is `None` when no account is configured (every tool then says to run setup).
-    pub fn new(manager: Option<Manager>, opts: ServerOptions) -> Self {
+    /// `manager` is `Err(reason)` when there is no usable account (no account, or a config file
+    /// that cannot be read): every tool then returns the reason.
+    pub fn new(manager: Result<Manager, String>, opts: ServerOptions) -> Self {
         Self {
             tool_router: Self::tool_router(),
             inner: Arc::new(Inner {
@@ -99,10 +119,12 @@ impl WhServer {
     }
 
     fn manager(&self) -> Result<&Arc<Manager>, String> {
-        self.inner
-            .manager
-            .as_ref()
-            .ok_or_else(|| NO_ACCOUNT.to_owned())
+        self.inner.manager.as_ref().map_err(Clone::clone)
+    }
+
+    /// Whether this server's own login job is running.
+    async fn own_login_running(&self) -> bool {
+        self.current_job().await.is_some_and(|j| !j.is_finished())
     }
 
     async fn current_job(&self) -> Option<Arc<LoginJob>> {
@@ -140,18 +162,31 @@ impl WhServer {
             }
         };
         let mut step = job.next_step(self.inner.opts.step_wait).await;
-        // a client with form elicitation asks the student for the code right here
+        // a client with form elicitation asks the student for the code right here, but never
+        // longer than the login itself waits for it
         if let Progress::CodeRequired(instructions) = &step
-            && let Some(code) = elicit_code(&ctx, instructions.as_deref()).await
+            && let Some(code) = elicit_code(
+                &ctx,
+                &job,
+                instructions.as_deref(),
+                self.inner.opts.adfs.timeout,
+            )
+            .await
         {
-            job.send_code(&code)?;
-            step = job.next_step(self.inner.opts.step_wait).await;
+            // a failed hand-over (the job moved on meanwhile): report the job's real state
+            if job.send_code(&code).is_ok() {
+                step = job.next_step(self.inner.opts.step_wait).await;
+            } else {
+                step = job.view();
+            }
+        } else if matches!(step, Progress::CodeRequired(_)) {
+            step = job.view();
         }
         Ok(Json(LoginOutput::from_progress(&step)))
     }
 
     #[tool(
-        description = "Wait (up to a minute) for the running login's next step: done, failed, a \
+        description = "Wait (up to 45 seconds) for the running login's next step: done, failed, a \
                        new number, or a verification code to ask for.",
         annotations(
             title = "Wait for the login",
@@ -163,17 +198,8 @@ impl WhServer {
         let Some(job) = self.current_job().await else {
             return Ok(Json(LoginOutput::idle()));
         };
-        let start = job.snapshot();
-        let step = match start {
-            // the student has to act first; waiting would not change anything
-            Progress::CodeRequired(_) | Progress::Finished(_) => start,
-            _ => {
-                job.wait_until(self.inner.opts.wait, |p| {
-                    *p != start && !matches!(p, Progress::Working)
-                })
-                .await
-            }
-        };
+        // a step nobody has seen, a pending code request or the end comes back at once
+        let step = job.wait_next(self.inner.opts.wait).await;
         Ok(Json(LoginOutput::from_progress(&step)))
     }
 
@@ -215,9 +241,9 @@ impl WhServer {
         match manager.status().await {
             Ok(status) => Ok(Json(StatusOutput::from_status(&status))),
             // `root()` sees through an `AfterRenewal` wrapper; its Display keeps the renewal note
-            Err(e) if matches!(e.root(), SessionError::LoginInProgress) => {
-                Ok(Json(StatusOutput::login_in_progress(manager.account())))
-            }
+            Err(e) if matches!(e.root(), SessionError::LoginInProgress) => Ok(Json(
+                StatusOutput::login_in_progress(manager.account(), self.own_login_running().await),
+            )),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -238,27 +264,40 @@ impl WhServer {
         Parameters(args): Parameters<LogoutArgs>,
     ) -> Result<Json<LogoutOutput>, String> {
         let manager = self.manager()?;
-        manager
-            .logout(args.forget_password)
-            .await
-            .map_err(|e| e.to_string())?;
+        let removed = match manager.logout_reporting(args.forget_password).await {
+            Ok(removed) => removed,
+            Err(e) if matches!(e.root(), SessionError::LoginInProgress) => {
+                return Err(if self.own_login_running().await {
+                    "a login is waiting for 2FA; finish it with `login_wait` first".to_owned()
+                } else {
+                    format!("not logged out: {}", crate::job::OTHER_PROCESS_LOGIN)
+                });
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         Ok(Json(LogoutOutput {
-            session_removed: true,
+            session_removed: removed,
             password_forgotten: args.forget_password,
-            message: if args.forget_password {
-                "Session and stored password removed.".into()
-            } else {
-                "Session removed; the next tool call needs `login`.".into()
+            message: match (removed, args.forget_password) {
+                (true, true) => "Session and stored password removed.".into(),
+                (true, false) => "Session removed; the next tool call needs `login`.".into(),
+                (false, true) => {
+                    "There was no stored session; the stored password is removed.".into()
+                }
+                (false, false) => "There was no stored session.".into(),
             },
         }))
     }
 }
 
 /// Ask the student for the code through the client (form elicitation). `None` when the client
-/// cannot, or the student declined: `login_code` remains.
+/// cannot, the student declined, the request timed out, or the job left the code request
+/// meanwhile (e.g. its own timeout): `login_code` remains.
 async fn elicit_code(
     ctx: &RequestContext<RoleServer>,
+    job: &LoginJob,
     instructions: Option<&str>,
+    max: Duration,
 ) -> Option<String> {
     let message = format!(
         "Windesheim asks for a verification code. {}",
@@ -266,9 +305,16 @@ async fn elicit_code(
             "Enter the code from your authenticator app, hardware token or text message."
         )
     );
-    match ctx.peer.elicit::<CodeInput>(message).await {
-        Ok(Some(input)) if !input.code.trim().is_empty() => Some(input.code),
-        _ => None,
+    let ask = ctx
+        .peer
+        .elicit_with_timeout::<CodeInput>(message, Some(max));
+    let left = job.wait_until(max, |p| !matches!(p, Progress::CodeRequired(_)));
+    tokio::select! {
+        answer = ask => match answer {
+            Ok(Some(input)) if !input.code.trim().is_empty() => Some(input.code),
+            _ => None,
+        },
+        _ = left => None,
     }
 }
 
@@ -286,7 +332,7 @@ impl ServerHandler for WhServer {
 
 /// Serve on stdin/stdout until the client disconnects. Nothing else may write to stdout.
 pub async fn serve_stdio(
-    manager: Option<Manager>,
+    manager: Result<Manager, String>,
     opts: ServerOptions,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let running = WhServer::new(manager, opts)

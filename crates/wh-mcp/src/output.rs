@@ -26,12 +26,21 @@ pub enum LoginState {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceStateOut {
+    Active,
+    /// The session renews without 2FA.
+    Renewable,
+    LoginRequired,
+    Error,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SourceOut {
     /// `ans`, `brightspace` or `mijn`.
     pub source: String,
-    /// `active`, `renewable` (renews without 2FA), `login_required` or `error`.
-    pub state: String,
+    pub state: SourceStateOut,
     /// The error, for state `error`.
     pub message: Option<String>,
 }
@@ -39,14 +48,14 @@ pub struct SourceOut {
 impl From<&SourceStatus> for SourceOut {
     fn from(s: &SourceStatus) -> Self {
         let (state, message) = match &s.state {
-            SourceState::Active => ("active", None),
-            SourceState::Renewable => ("renewable", None),
-            SourceState::LoginRequired => ("login_required", None),
-            SourceState::Error { message } => ("error", Some(message.clone())),
+            SourceState::Active => (SourceStateOut::Active, None),
+            SourceState::Renewable => (SourceStateOut::Renewable, None),
+            SourceState::LoginRequired => (SourceStateOut::LoginRequired, None),
+            SourceState::Error { message } => (SourceStateOut::Error, Some(message.clone())),
         };
         Self {
             source: s.source.as_str().to_owned(),
-            state: state.to_owned(),
+            state,
             message,
         }
     }
@@ -168,19 +177,28 @@ impl StatusOutput {
         }
     }
 
-    pub fn login_in_progress(account: &str) -> Self {
+    /// `own`: this server's own login job is running; otherwise another process holds the login.
+    pub fn login_in_progress(account: &str, own: bool) -> Self {
         Self {
             account: account.to_owned(),
             logged_in_at: None,
             login_in_progress: true,
             sources: Vec::new(),
-            message: "A login is waiting for 2FA; call `login_wait`.".into(),
+            message: if own {
+                "A login is waiting for 2FA; call `login_wait`.".into()
+            } else {
+                format!(
+                    "Sources are not checked: {}.",
+                    crate::job::OTHER_PROCESS_LOGIN
+                )
+            },
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LogoutOutput {
+    /// A stored session existed and was removed (`false`: there was none).
     pub session_removed: bool,
     pub password_forgotten: bool,
     pub message: String,
@@ -214,7 +232,7 @@ mod tests {
             out.sources,
             vec![SourceOut {
                 source: "mijn".into(),
-                state: "error".into(),
+                state: SourceStateOut::Error,
                 message: Some("boom".into())
             }]
         );

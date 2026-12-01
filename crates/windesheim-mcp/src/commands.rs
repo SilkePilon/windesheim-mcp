@@ -43,14 +43,21 @@ pub fn key_storage_line(storage: KeyStorage) -> String {
     format!("Key store:  {storage}")
 }
 
-/// The MCP server on stdio. Without a configured account it still starts; its tools then say to
-/// run `setup`. Never print to stdout here: it belongs to the MCP transport.
+/// The MCP server on stdio. Without a usable account (none configured, or an unreadable config
+/// file) it still starts; its tools then explain why. Never print to stdout here: it belongs to
+/// the MCP transport.
 pub async fn serve() -> CliResult {
     let paths = Paths::detect();
     let store: wh_mcp::DynStore = Arc::new(KeyringStore::default());
-    let manager = Config::load(&paths)?
-        .account()
-        .map(|account| SessionManager::new(store, &paths.state_dir, Endpoints::default(), account));
+    let manager = match Config::load(&paths) {
+        Ok(config) => config
+            .account()
+            .map(|account| {
+                SessionManager::new(store, &paths.state_dir, Endpoints::default(), account)
+            })
+            .ok_or_else(|| wh_mcp::server::NO_ACCOUNT.to_owned()),
+        Err(e) => Err(e.to_string()),
+    };
     wh_mcp::serve_stdio(manager, wh_mcp::ServerOptions::default()).await
 }
 

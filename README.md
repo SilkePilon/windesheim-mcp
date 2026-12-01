@@ -36,6 +36,9 @@ or in a JSON client config:
     { "mcpServers": { "windesheim": { "command": "windesheim-mcp", "args": ["serve"] } } }
 
 Tools: `login`, `login_wait`, `login_code`, `status`, `logout`.
+
+### Live test
+
 Live test (needs a prior login): `cargo test -p wh-session --features live --test live -- --nocapture`
 
 Unofficial student project. Not affiliated with or endorsed by Windesheim, Ans or D2L.

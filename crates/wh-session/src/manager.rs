@@ -764,14 +764,19 @@ impl<S: SecretStore> SessionManager<S> {
 
     /// Remove the session file under the session lock, so a concurrent login cannot resurrect it.
     pub async fn logout(&self, forget_password: bool) -> Result<(), SessionError> {
+        self.logout_reporting(forget_password).await.map(|_| ())
+    }
+
+    /// Like [`Self::logout`]; returns whether a session file existed.
+    pub async fn logout_reporting(&self, forget_password: bool) -> Result<bool, SessionError> {
         // a running login would write the session again when it finishes
         let _guard = self.file.lock(LOCK_WAIT).await?;
         self.login_lock.check()?;
-        self.file.remove()?;
+        let existed = self.file.remove_existing()?;
         if forget_password {
             self.secrets.delete(&password_key(&self.account))?;
         }
-        Ok(())
+        Ok(existed)
     }
 }
 

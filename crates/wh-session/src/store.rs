@@ -82,9 +82,14 @@ impl SessionFile {
     }
 
     pub fn remove(&self) -> Result<(), SessionError> {
+        self.remove_existing().map(|_| ())
+    }
+
+    /// Remove the file; `true` when there was one.
+    pub fn remove_existing(&self) -> Result<bool, SessionError> {
         match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
     }
