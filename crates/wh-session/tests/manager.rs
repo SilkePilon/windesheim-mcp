@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use wh_auth::{AdfsOptions, Endpoints, MfaHandler};
+use wh_auth::{AdfsOptions, Endpoints, MfaHandler, MfaPrompt};
 use wh_session::manager::{KeyStorage, SessionManager, Source, SourceState};
 use wh_session::{MemoryStore, SecretStore, SessionError, password_key};
 use wiremock::matchers::{body_string_contains, method, path};
@@ -42,10 +42,12 @@ fn manager(server: &MockServer, dir: &std::path::Path) -> SessionManager<MemoryS
 #[derive(Default)]
 struct Rec(Mutex<Vec<String>>);
 impl MfaHandler for Rec {
-    fn on_number(&self, n: &str) {
-        self.0.lock().unwrap().push(n.into());
+    fn on_prompt(&self, prompt: &MfaPrompt) {
+        if let MfaPrompt::Number(n) = prompt {
+            self.0.lock().unwrap().push(n.clone());
+        }
     }
-    async fn ask_code(&self) -> Option<String> {
+    async fn ask_code(&self, _instructions: Option<&str>) -> Option<String> {
         None
     }
 }

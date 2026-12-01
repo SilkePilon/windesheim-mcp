@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use wh_auth::adfs::{AdfsOptions, MfaHandler};
+use wh_auth::adfs::{AdfsOptions, MfaHandler, MfaPrompt};
 use wiremock::ResponseTemplate;
 
 /// Load a fixture and point its absolute URLs at the mock server.
@@ -26,17 +26,38 @@ pub fn redirect(to: &str) -> ResponseTemplate {
 
 #[derive(Default)]
 pub struct Recorder {
-    pub numbers: Mutex<Vec<String>>,
+    pub prompts: Mutex<Vec<MfaPrompt>>,
     /// Codes handed out last-first (`pop`).
     pub codes: Mutex<Vec<String>>,
+    /// The instructions passed with every code request.
+    pub asked: Mutex<Vec<Option<String>>>,
+}
+
+impl Recorder {
+    /// The numbers among the prompts, in order.
+    pub fn numbers(&self) -> Vec<String> {
+        self.prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|p| match p {
+                MfaPrompt::Number(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 impl MfaHandler for Recorder {
-    fn on_number(&self, number: &str) {
-        self.numbers.lock().unwrap().push(number.to_owned());
+    fn on_prompt(&self, prompt: &MfaPrompt) {
+        self.prompts.lock().unwrap().push(prompt.clone());
     }
 
-    async fn ask_code(&self) -> Option<String> {
+    async fn ask_code(&self, instructions: Option<&str>) -> Option<String> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(instructions.map(str::to_owned));
         self.codes.lock().unwrap().pop()
     }
 }

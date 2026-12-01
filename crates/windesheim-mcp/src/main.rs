@@ -136,6 +136,28 @@ mod tests {
     }
 
     #[test]
+    fn renders_every_2fa_prompt() {
+        use wh_auth::MfaPrompt;
+        let (lines, (summary, _)) = terminal::prompt_text(&MfaPrompt::Number("79".into()));
+        assert!(
+            lines.iter().any(|l| l.contains("2FA number:   79")),
+            "{lines:?}"
+        );
+        assert_eq!(summary, "Windesheim 2FA: 79");
+        let (lines, (_, body)) = terminal::prompt_text(&MfaPrompt::Approve { instructions: None });
+        assert_eq!(
+            lines,
+            vec!["  2FA: Approve the sign-in in Microsoft Authenticator."]
+        );
+        assert_eq!(body, "Approve the sign-in in Microsoft Authenticator.");
+        let (lines, (summary, _)) = terminal::prompt_text(&MfaPrompt::Call {
+            instructions: Some("We bellen u.".into()),
+        });
+        assert_eq!(lines, vec!["  2FA: We bellen u."]);
+        assert_eq!(summary, "Windesheim 2FA: phone call");
+    }
+
+    #[test]
     fn renders_key_storage() {
         use wh_session::KeyStorage;
         assert_eq!(

@@ -20,6 +20,9 @@ pub async fn through_idp<H: MfaHandler>(
     let mut page = page;
     for _ in 0..3 {
         page = http.follow_autoposts(page).await?;
+        if adfs::is_surf_secure_id(&page.url) {
+            return Err(adfs::unsupported_surf_secure_id());
+        }
         if !is_adfs(&page.url) {
             return Ok(page);
         }

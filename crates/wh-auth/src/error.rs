@@ -18,6 +18,14 @@ pub enum AuthError {
     MfaTimeout(u64),
     #[error("Windesheim asked for a verification code, but none was entered")]
     CodeUnavailable,
+    #[error(
+        "no 2FA method is registered for this account; register one at https://aka.ms/mfasetup and try again (Windesheim said: {0})"
+    )]
+    MfaNotRegistered(String),
+    #[error("the 2FA method {method} cannot be used without a browser: {hint}")]
+    UnsupportedSecondFactor { method: String, hint: String },
+    #[error("Windesheim's login server reported an error: {0}")]
+    AdfsError(String),
     #[error("Microsoft login error: {0}")]
     Entra(String),
     #[error("token request failed: {0}")]

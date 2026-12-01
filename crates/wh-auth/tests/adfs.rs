@@ -83,7 +83,10 @@ async fn number_matching_login_polls_until_approved() {
     .await
     .unwrap();
     assert_eq!(page.url.path(), "/surf/consume");
-    assert_eq!(*rec.numbers.lock().unwrap(), vec!["79".to_string()]);
+    assert_eq!(
+        *rec.prompts.lock().unwrap(),
+        vec![wh_auth::MfaPrompt::Number("79".into())]
+    );
 }
 
 #[tokio::test]
@@ -244,9 +247,9 @@ async fn silent_mode_follows_sso_handoff() {
 struct SlowHandler;
 
 impl wh_auth::adfs::MfaHandler for SlowHandler {
-    fn on_number(&self, _number: &str) {}
+    fn on_prompt(&self, _prompt: &wh_auth::MfaPrompt) {}
 
-    async fn ask_code(&self) -> Option<String> {
+    async fn ask_code(&self, _instructions: Option<&str>) -> Option<String> {
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         None
     }
@@ -508,7 +511,7 @@ async fn complete_true_submits_the_original_form_with_the_new_context_once() {
         "{submit}"
     );
     assert!(submit.contains("__EVENTTARGET="), "{submit}");
-    assert_eq!(*rec.numbers.lock().unwrap(), vec!["79".to_string()]);
+    assert_eq!(rec.numbers(), vec!["79".to_string()]);
 }
 
 #[tokio::test]
@@ -547,10 +550,7 @@ async fn changed_number_is_announced_again() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        *rec.numbers.lock().unwrap(),
-        vec!["79".to_string(), "12".to_string()]
-    );
+    assert_eq!(rec.numbers(), vec!["79".to_string(), "12".to_string()]);
 }
 
 /// The number page with an ADFS error message in `#errorText` (e.g. the push was denied).
@@ -695,4 +695,274 @@ async fn unknown_page_is_site_changed_with_a_redacted_dump() {
     );
     assert!(!d.html.contains("SECRET-CTX") && !d.html.contains("s1234567"));
     assert!(d.saved_to.is_none());
+}
+
+/// Password and method choice, then `mfa_page` after the choice.
+async fn mount_after_choice(server: &MockServer, mfa_page: &str) {
+    let base = server.uri();
+    mount_password_and_choice(server).await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("AuthMethod=AzureMfaAuthentication"))
+        .and(body_string_contains("UserName="))
+        .respond_with(html(fixture(mfa_page, &base)))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/surf/consume"))
+        .respond_with(html("<p>Welkom</p>".into()))
+        .mount(server)
+        .await;
+}
+
+async fn interactive(server: &MockServer, rec: &Recorder) -> Result<wh_http::Page, AuthError> {
+    let http = Http::with_empty_jar().unwrap();
+    let (c, o) = (creds(), fast());
+    let page = start(server, &http).await;
+    complete(
+        &http,
+        page,
+        &Mode::Interactive {
+            creds: &c,
+            handler: rec,
+            opts: &o,
+        },
+    )
+    .await
+}
+
+/// Polls with `context` stay pending `pending` times, then ADFS answers with the SAML hand-off.
+async fn mount_polls(server: &MockServer, page: &str, context: &str, pending: u64) {
+    let base = server.uri();
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains(format!("Context={context}")))
+        .respond_with(html(fixture(page, &base)))
+        .up_to_n_times(pending)
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains(format!("Context={context}")))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .with_priority(2)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn plain_push_asks_to_approve_and_polls() {
+    let server = MockServer::start().await;
+    mount_after_choice(&server, "adfs_mfa_push_plain.html").await;
+    mount_polls(&server, "adfs_mfa_push_plain.html", "CTX-PLAIN", 2).await;
+    let rec = Recorder::default();
+    let page = interactive(&server, &rec).await.unwrap();
+    assert_eq!(page.url.path(), "/surf/consume");
+    assert_eq!(
+        *rec.prompts.lock().unwrap(),
+        vec![wh_auth::MfaPrompt::Approve {
+            instructions: Some(
+                "Open uw Microsoft Authenticator-app en keur de aanmelding goed.".into()
+            )
+        }]
+    );
+    let polls = mfa_post_bodies(&server).await;
+    assert_eq!(polls.len(), 3, "{polls:?}");
+    assert!(polls.iter().all(|b| !b.contains("complete=")), "{polls:?}");
+}
+
+#[tokio::test]
+async fn phone_call_is_announced_and_polled() {
+    let server = MockServer::start().await;
+    mount_after_choice(&server, "adfs_mfa_call.html").await;
+    mount_polls(&server, "adfs_mfa_call.html", "CTX-CALL", 1).await;
+    let rec = Recorder::default();
+    interactive(&server, &rec).await.unwrap();
+    let prompts = rec.prompts.lock().unwrap().clone();
+    assert!(
+        matches!(&prompts[..], [wh_auth::MfaPrompt::Call { instructions: Some(t) }] if t.starts_with("We bellen")),
+        "{prompts:?}"
+    );
+}
+
+#[tokio::test]
+async fn sms_code_is_posted_with_every_form_field() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_after_choice(&server, "adfs_mfa_sms.html").await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("VerificationCode=123456"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let rec = Recorder::default();
+    *rec.codes.lock().unwrap() = vec!["123 456".into()];
+    let page = interactive(&server, &rec).await.unwrap();
+    assert_eq!(page.url.path(), "/surf/consume");
+    assert_eq!(
+        *rec.asked.lock().unwrap(),
+        vec![Some(
+            "We hebben een sms-bericht met een verificatiecode naar uw telefoon gestuurd.".into()
+        )]
+    );
+    let bodies = mfa_post_bodies(&server).await;
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    for field in [
+        "AuthMethod=AzureMfaAuthentication",
+        "Context=CTX-SMS",
+        "complete=False",
+        "__EVENTTARGET=",
+        "VerificationCode=123456",
+    ] {
+        assert!(bodies[0].contains(field), "{field} missing: {}", bodies[0]);
+    }
+}
+
+#[tokio::test]
+async fn wrong_code_passes_the_error_to_the_next_code_request() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    mount_code_page(&server).await;
+    Mock::given(method("POST"))
+        .and(body_string_contains("VerificationCode=111111"))
+        .respond_with(html(fixture("adfs_mfa_code_error.html", &base)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_string_contains("VerificationCode=222222"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/surf/consume"))
+        .respond_with(html("ok".into()))
+        .mount(&server)
+        .await;
+    let rec = Recorder::default();
+    *rec.codes.lock().unwrap() = vec!["222222".into(), "111111".into()];
+    interactive(&server, &rec).await.unwrap();
+    assert_eq!(
+        *rec.asked.lock().unwrap(),
+        vec![None, Some("De verificatiecode is onjuist.".into())]
+    );
+}
+
+#[tokio::test]
+async fn unregistered_account_is_mfa_not_registered() {
+    let server = MockServer::start().await;
+    mount_after_choice(&server, "adfs_mfa_not_registered.html").await;
+    let err = interactive(&server, &Recorder::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AuthError::MfaNotRegistered(m) if m.contains("niet beschikbaar")),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("https://aka.ms/mfasetup"), "{err}");
+}
+
+#[tokio::test]
+async fn other_adfs_error_page_is_reported() {
+    let server = MockServer::start().await;
+    mount_after_choice(&server, "adfs_error_other.html").await;
+    let err = interactive(&server, &Recorder::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AuthError::AdfsError(m) if m.starts_with("Er is een fout opgetreden.")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn surf_secure_id_only_choice_is_unsupported() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("adfs_login.html", &base)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Password=pw"))
+        .respond_with(html(fixture("adfs_method_choice_scsa_only.html", &base)))
+        .mount(&server)
+        .await;
+    let err = interactive(&server, &Recorder::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AuthError::UnsupportedSecondFactor { method, .. } if method == "SURFsecureID"),
+        "{err:?}"
+    );
+    // no second factor was requested
+    assert!(mfa_post_bodies(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn hand_off_to_the_surf_secure_id_gateway_is_unsupported() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("surf_sfo_autopost.html", &base)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/second-factor-only/single-sign-on"))
+        .respond_with(html("<p>SURFsecureID</p>".into()))
+        .mount(&server)
+        .await;
+    let http = Http::with_empty_jar().unwrap();
+    let err = complete(
+        &http,
+        start(&server, &http).await,
+        &Mode::<NoInteraction>::Silent,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, AuthError::UnsupportedSecondFactor { method, .. } if method == "SURFsecureID"),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn return_to_the_method_choice_while_polling_is_mfa_denied() {
+    let server = MockServer::start().await;
+    mount_number_page_after_choice(&server).await;
+    let base = server.uri();
+    Mock::given(method("POST"))
+        .and(path("/adfs/ls/"))
+        .and(body_string_contains("Context=CTX-REDACTED"))
+        .respond_with(html(fixture("adfs_method_choice.html", &base)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let rec = Recorder::default();
+    let err = interactive(&server, &rec).await.unwrap_err();
+    assert!(matches!(err, AuthError::MfaDenied(_)), "{err:?}");
+    assert_eq!(rec.numbers(), vec!["79".to_string()]);
+    // denied after one poll: no new push was started by choosing the method again
+    assert_eq!(mfa_post_bodies(&server).await.len(), 1);
+}
+
+#[tokio::test]
+async fn empty_code_is_never_submitted() {
+    let server = MockServer::start().await;
+    mount_code_page(&server).await;
+    let rec = Recorder::default();
+    *rec.codes.lock().unwrap() = vec!["  ".into()];
+    let err = interactive(&server, &rec).await.unwrap_err();
+    assert!(matches!(err, AuthError::CodeUnavailable), "{err:?}");
+    assert!(
+        mfa_post_bodies(&server)
+            .await
+            .iter()
+            .all(|b| !b.contains("VerificationCode")),
+    );
 }

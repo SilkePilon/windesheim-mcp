@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<!-- SYNTHETIC fixture (see README.md): method choice that only offers SURFsecureID (ADFS.SCSA),
+     as for an employee account (2FA research §4). -->
+<html lang="nl-NL"><body>
+<div id="authOptions">
+  <form id="options" method="post" action="__BASE__/adfs/ls/?SAMLRequest=REQ">
+    <input id="optionSelection" type="hidden" name="AuthMethod" />
+    <input id="userNameInputOptionsHolder" name="UserName" value="p1234567@windesheim.nl" type="hidden"/>
+    <div id='authOptionLinks' class='groupMargin'><a class="actionLink" href="#" id="ADFS.SCSA" role="button" onclick="SelectOption('ADFS.SCSA'); return false;">SURFNet Tweede Factor Authenticatie</a></div>
+  </form>
+</div>
+</body></html>

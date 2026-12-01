@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!-- SYNTHETIC fixture (see README.md): Azure MFA push without number matching (2FA research §3 B). -->
+<html lang="nl-NL"><body>
+<div id="authArea" class="groupMargin">
+<div id="loginArea">
+<form method="post" id="loginForm" autocomplete="off">
+  <input id="authMethod" type="hidden" name="AuthMethod" value="AzureMfaAuthentication" />
+  <input id="context" type="hidden" name="Context" value="CTX-PLAIN" />
+  <input type="hidden" name="complete" id="complete" value="False" />
+  <input type="hidden" name="__EVENTTARGET" id="__EVENTTARGET" value="" />
+  <div id="instructionsDiv" class="smallTopSpacing" role="status" aria-live="polite">
+    <p id="instructions"></p>
+  </div>
+  <div id="linksDiv" class="largeTopSpacing smallBottomSpacing">
+    <a id="differentVerificationOption" class="actionLink" href="#" onclick="__doPostBack('differentVerificationOption'); return false;">Een andere verificatieoptie gebruiken</a>
+  </div>
+</form>
+<script type="text/javascript">
+//<![CDATA[
+function start() {
+    delayPopulate('instructions', "Open uw Microsoft Authenticator-app en keur de aanmelding goed.");
+    autoSubmit();
+}
+window.onload = start;
+//]]>
+</script>
+</div>
+</div>
+</body></html>

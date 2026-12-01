@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!-- SYNTHETIC fixture (see README.md): Azure MFA code page for an SMS code (2FA research §3 C/D). -->
+<html lang="nl-NL"><body>
+<div id="authArea" class="groupMargin">
+<div id="loginArea">
+<form method="post" id="loginForm" autocomplete="off">
+  <input id="authMethod" type="hidden" name="AuthMethod" value="AzureMfaAuthentication" />
+  <input id="context" type="hidden" name="Context" value="CTX-SMS" />
+  <input type="hidden" name="complete" id="complete" value="False" />
+  <input type="hidden" name="__EVENTTARGET" id="__EVENTTARGET" value="" />
+  <p id="instructions">We hebben een sms-bericht met een verificatiecode naar uw telefoon gestuurd.</p>
+  <input id="verificationCodeInput" name="VerificationCode" type="text" value="" placeholder="Code" />
+  <span id="errorText"></span>
+  <input id="signInButton" type="submit" value="Aanmelden" />
+</form>
+</div>
+</div>
+</body></html>
