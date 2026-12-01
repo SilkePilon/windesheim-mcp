@@ -2,6 +2,7 @@
 //! the Windesheim sites are wiremock (spec §7).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rmcp::ServiceExt;
@@ -192,6 +193,23 @@ async fn status_returns_structured_content() {
     client.cancel().await.unwrap();
 }
 
+/// The 2FA poll: pending (`pending`) until the test sets `approved`, then `done`.
+struct ApproveWhen {
+    approved: Arc<AtomicBool>,
+    pending: ResponseTemplate,
+    done: ResponseTemplate,
+}
+
+impl wiremock::Respond for ApproveWhen {
+    fn respond(&self, _request: &wiremock::Request) -> ResponseTemplate {
+        if self.approved.load(Ordering::SeqCst) {
+            self.done.clone()
+        } else {
+            self.pending.clone()
+        }
+    }
+}
+
 /// Ans login through ADFS: password, method choice, then `mfa_page`.
 async fn mount_login(server: &MockServer, mfa_page: &str) {
     let base = server.uri();
@@ -235,20 +253,17 @@ async fn login_surfaces_the_number_and_login_wait_finishes() {
     let server = MockServer::start().await;
     let base = server.uri();
     mount_login(&server, "adfs_mfa_number.html").await;
-    // the push is approved after 10 polls (about half a second)
+    // the push stays pending until the test approves it (after checking `status`)
+    let approved = Arc::new(AtomicBool::new(false));
     Mock::given(method("POST"))
         .and(path("/adfs/ls/"))
         .and(body_string_contains("Context=CTX-REDACTED"))
-        .respond_with(html(fixture("adfs_mfa_number.html", &base)))
-        .up_to_n_times(10)
+        .respond_with(ApproveWhen {
+            approved: approved.clone(),
+            pending: html(fixture("adfs_mfa_number.html", &base)),
+            done: html(fixture("autopost_saml.html", &base)),
+        })
         .with_priority(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/adfs/ls/"))
-        .and(body_string_contains("Context=CTX-REDACTED"))
-        .respond_with(html(fixture("autopost_saml.html", &base)))
-        .with_priority(2)
         .mount(&server)
         .await;
     let dir = tempfile::tempdir().unwrap();
@@ -266,6 +281,7 @@ async fn login_surfaces_the_number_and_login_wait_finishes() {
     // while the login waits, status says so instead of blocking
     let status = call(&client, "status", json!({})).await;
     assert_eq!(structured(&status)["login_in_progress"], true);
+    approved.store(true, Ordering::SeqCst);
 
     let result = call(&client, "login_wait", json!({})).await;
     let out = structured(&result);
