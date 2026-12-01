@@ -1444,3 +1444,38 @@ async fn a_login_without_a_password_leaves_the_session_file_alone() {
     assert_eq!(loaded.logged_in_at, Some(7));
     assert!(loaded.mijn_token.is_some());
 }
+
+#[tokio::test]
+async fn parallel_calls_in_one_process_queue_instead_of_timing_out() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/thing"))
+        .respond_with(html("data".into()))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    // every call takes longer than another call may wait for the lock file
+    let m = manager_with_session(&server, dir.path(), &["ans_session=old; Path=/"], None)
+        .with_lock_wait(Duration::from_millis(100));
+    let url = thing_url(&server);
+    let order = Mutex::new(Vec::new());
+    let call = |i: usize| {
+        let (m, url, order) = (&m, &url, &order);
+        async move {
+            m.with_session(Source::Ans, move |site| async move {
+                order.lock().unwrap().push(i);
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                fetch_thing(site, url).await
+            })
+            .await
+        }
+    };
+    let started = std::time::Instant::now();
+    let (a, b, c, d, e) = tokio::join!(call(0), call(1), call(2), call(3), call(4));
+    let results = [a, b, c, d, e];
+    for r in &results {
+        assert!(matches!(r, Ok((body, _)) if body == "data"), "{r:?}");
+    }
+    assert!(started.elapsed() >= Duration::from_millis(750));
+    assert_eq!(*order.lock().unwrap(), vec![0, 1, 2, 3, 4]);
+}

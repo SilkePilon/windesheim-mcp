@@ -1,10 +1,12 @@
 //! The re-auth ladder (spec §6.3): current session → silent ADFS SSO → silent Entra → LoginRequired.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use wh_auth::entra::{self, TokenSet, now};
 use wh_auth::sites::{login_ans, login_brightspace, same_site};
 use wh_auth::{
@@ -179,11 +181,23 @@ pub struct SessionManager<S: SecretStore> {
     key_file_used: AtomicBool,
     ep: Endpoints,
     account: String,
+    /// How long a call waits for another process to release the session lock.
+    lock_wait: Duration,
+    /// In-process queue in front of the session lock file: parallel calls in this process wait
+    /// their turn (FIFO, no timeout) instead of polling the file lock and timing out.
+    queue: Arc<Mutex<()>>,
+}
+
+/// The session lock: this process's turn in the queue, then the lock file (other processes).
+struct SessionLock {
+    // dropped first, so the next caller in the queue finds the file free
+    _file: LockGuard,
+    _queue: OwnedMutexGuard<()>,
 }
 
 /// An open session: holds the lock until dropped.
 struct Open {
-    _guard: LockGuard,
+    _guard: SessionLock,
     key: [u8; 32],
     data: SessionData,
     http: Http,
@@ -241,7 +255,7 @@ struct LoginState<'a, S: SecretStore> {
 impl<S: SecretStore> LoginState<'_, S> {
     /// Save cookies and data under the session lock.
     async fn save(&mut self) -> Result<(), SessionError> {
-        let _guard = self.manager.file.lock(LOCK_WAIT).await?;
+        let _guard = self.manager.lock_session().await?;
         self.write()?;
         self.done = true;
         Ok(())
@@ -303,7 +317,26 @@ impl<S: SecretStore> SessionManager<S> {
             key_file_used: AtomicBool::new(false),
             ep,
             account,
+            lock_wait: LOCK_WAIT,
+            queue: Arc::new(Mutex::new(())),
         }
+    }
+
+    /// Wait for this process's turn (no timeout), then for the lock file (`lock_wait`, then
+    /// `LockTimeout`: another process holds the session).
+    async fn lock_session(&self) -> Result<SessionLock, SessionError> {
+        let queue = self.queue.clone().lock_owned().await;
+        let file = self.file.lock(self.lock_wait).await?;
+        Ok(SessionLock {
+            _file: file,
+            _queue: queue,
+        })
+    }
+
+    /// How long a call waits for another process to release the session lock (default 30 s).
+    pub fn with_lock_wait(mut self, wait: Duration) -> Self {
+        self.lock_wait = wait;
+        self
     }
 
     /// Where the session key is kept: the keychain, or the key file when no keychain is
@@ -367,7 +400,7 @@ impl<S: SecretStore> SessionManager<S> {
     /// checked under the session lock: a call that waited for the session lock must not run
     /// between a login's load and its save.
     async fn open(&self) -> Result<Open, SessionError> {
-        let guard = self.file.lock(LOCK_WAIT).await?;
+        let guard = self.lock_session().await?;
         self.login_lock.check()?;
         let key = self.key()?;
         let data = self.file.load(&key)?;
@@ -383,7 +416,11 @@ impl<S: SecretStore> SessionManager<S> {
         })
     }
 
-    fn open_with(guard: LockGuard, key: [u8; 32], data: SessionData) -> Result<Open, SessionError> {
+    fn open_with(
+        guard: SessionLock,
+        key: [u8; 32],
+        data: SessionData,
+    ) -> Result<Open, SessionError> {
         let http = Http::new(jar_from_json(&data.cookies)?)?;
         Ok(Open {
             _guard: guard,
@@ -473,7 +510,7 @@ impl<S: SecretStore> SessionManager<S> {
     /// Load the session for a login under the session lock, released right away. A corrupt or
     /// undecryptable file must not block re-authentication: start from an empty session.
     async fn load_for_login(&self, key: &[u8; 32]) -> Result<SessionData, SessionError> {
-        let _guard = self.file.lock(LOCK_WAIT).await?;
+        let _guard = self.lock_session().await?;
         match self.file.load(key) {
             Err(SessionError::Corrupt) => Ok(SessionData::default()),
             other => other,
@@ -770,7 +807,7 @@ impl<S: SecretStore> SessionManager<S> {
     /// Like [`Self::logout`]; returns whether a session file existed.
     pub async fn logout_reporting(&self, forget_password: bool) -> Result<bool, SessionError> {
         // a running login would write the session again when it finishes
-        let _guard = self.file.lock(LOCK_WAIT).await?;
+        let _guard = self.lock_session().await?;
         self.login_lock.check()?;
         let existed = self.file.remove_existing()?;
         if forget_password {

@@ -45,7 +45,7 @@ pub enum SessionError {
         source: Box<SessionError>,
     },
     #[error(
-        "another windesheim-mcp process is busy with the session (a login may be waiting for your 2FA approval); try again shortly (lock file: {0})"
+        "the session is busy in another windesheim-mcp process; try again shortly (lock file: {0})"
     )]
     LockTimeout(String),
 }
