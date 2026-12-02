@@ -4,7 +4,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use wh_mijn::{ActivityKind, NewsItem, NewsKind, OfficialResults, Schedule, Study};
+use wh_mijn::{ActivityKind, News, NewsItem, NewsKind, OfficialResults, Schedule, Study};
 
 use crate::output::quoted;
 
@@ -21,7 +21,7 @@ impl ScheduleOutput {
         let count = |k: ActivityKind| schedule.activities.iter().filter(|a| a.kind == k).count();
         let mut message = format!(
             "{} timetable entr{} from {} to {} (local time): {} lesson(s), {} test(s), {} \
-             holiday day(s).",
+             counselling appointment(s), {} event(s), {} holiday day(s).",
             schedule.activities.len(),
             if schedule.activities.len() == 1 {
                 "y"
@@ -32,6 +32,8 @@ impl ScheduleOutput {
             schedule.to,
             count(ActivityKind::Lesson),
             count(ActivityKind::Test),
+            count(ActivityKind::Counselling),
+            count(ActivityKind::Event),
             count(ActivityKind::Holiday),
         );
         if !schedule.unknown_kinds.is_empty() {
@@ -112,26 +114,87 @@ impl OfficialResultsOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MijnNewsOutput {
+    /// Newest first. An announcement's `published_at` is its last change (the API gives no
+    /// publication date for announcements).
     pub items: Vec<NewsItem>,
+    /// Remarks about the list: items left out, a cap that was reached.
+    pub notes: Vec<String>,
     pub notice: Option<String>,
     pub message: String,
 }
 
 impl MijnNewsOutput {
-    pub fn new(items: Vec<NewsItem>, notice: Option<String>) -> Self {
+    pub fn new(news: News, notice: Option<String>) -> Self {
+        let News { items, notes } = news;
         let count = |k: NewsKind| items.iter().filter(|i| i.kind == k).count();
         let unread = items.iter().filter(|i| i.read == Some(false)).count();
-        let message = format!(
+        let mut message = format!(
             "{} news item(s), {} announcement(s), {} personal message(s) ({unread} unread), newest \
              first.",
             count(NewsKind::News),
             count(NewsKind::Announcement),
             count(NewsKind::Message)
         );
+        for n in &notes {
+            message.push_str(&format!(" Note: {n}."));
+        }
         Self {
             items,
+            notes,
             notice,
             message,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wh_mijn::{Activity, News};
+
+    fn activity(kind: ActivityKind) -> Activity {
+        Activity {
+            id: "a".into(),
+            kind,
+            title: "T".into(),
+            course_code: None,
+            course: None,
+            starts_at: None,
+            ends_at: None,
+            location: None,
+            teachers: Vec::new(),
+            groups: Vec::new(),
+            note: None,
+        }
+    }
+
+    #[test]
+    fn the_schedule_summary_counts_every_kind() {
+        let schedule = Schedule {
+            from: "2026-12-01".into(),
+            to: "2026-12-07".into(),
+            activities: vec![
+                activity(ActivityKind::Lesson),
+                activity(ActivityKind::Counselling),
+                activity(ActivityKind::Event),
+                activity(ActivityKind::Event),
+            ],
+            unknown_kinds: Vec::new(),
+        };
+        let m = ScheduleOutput::new(schedule, None).message;
+        assert!(m.contains("1 lesson(s)"), "{m}");
+        assert!(m.contains("1 counselling appointment(s)"), "{m}");
+        assert!(m.contains("2 event(s)"), "{m}");
+    }
+
+    #[test]
+    fn notes_about_the_news_list_reach_the_message() {
+        let news = News {
+            items: Vec::new(),
+            notes: vec!["1 personal message(s) without an id were left out".into()],
+        };
+        let out = MijnNewsOutput::new(news, None);
+        assert_eq!(out.notes.len(), 1);
+        assert!(out.message.contains("without an id"), "{}", out.message);
     }
 }

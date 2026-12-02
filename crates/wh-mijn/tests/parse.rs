@@ -100,7 +100,11 @@ fn study_progress_course_and_test_results() {
     assert_eq!(c.ects, 30);
 
     let t: TestResultsData = decode("test results", &fixture("test_results.json")).unwrap();
-    let t: Vec<_> = t.test_results.into_iter().map(parse::test_result).collect();
+    let t: Vec<_> = t
+        .test_results
+        .into_iter()
+        .map(|t| parse::test_result(t).unwrap())
+        .collect();
     assert_eq!(t[0].grade, "7,5");
     assert_eq!(t[0].tested_on.as_deref(), Some("2026-11-06"));
     assert_eq!(t[0].modified_at.as_deref(), Some("2026-11-20T15:05"));
@@ -111,7 +115,11 @@ fn study_progress_course_and_test_results() {
 #[test]
 fn news_announcements_and_messages() {
     let n: NewsData = decode("news", &fixture("news.json")).unwrap();
-    let n: Vec<_> = n.news.into_iter().map(parse::news).collect();
+    let n: Vec<_> = n
+        .news
+        .into_iter()
+        .map(|n| parse::news(n).unwrap())
+        .collect();
     assert_eq!(n[0].kind, NewsKind::News);
     assert_eq!(n[0].title, "Voorbeeldnieuws 1");
     assert_eq!(
@@ -128,7 +136,7 @@ fn news_announcements_and_messages() {
         .unwrap()
         .into_iter()
         .flatten()
-        .map(parse::announcement)
+        .map(|a| parse::announcement(a).unwrap())
         .collect();
     assert_eq!(
         a[0].text.as_deref(),
@@ -137,7 +145,9 @@ fn news_announcements_and_messages() {
     assert_eq!(a[0].category.as_deref(), Some("Huishoudelijk"));
 
     let m: MessagesData = decode("messages", &fixture("user_messages.json")).unwrap();
-    let m = parse::message(m.user_messages.into_iter().next().unwrap());
+    let m = parse::message(m.user_messages.into_iter().next().unwrap())
+        .unwrap()
+        .unwrap();
     assert_eq!((m.kind, m.read), (NewsKind::Message, Some(false)));
     assert_eq!(m.category.as_deref(), Some("TestResultNew"));
     assert_eq!(m.published_at.as_deref(), Some("2026-11-20T15:06"));
@@ -163,9 +173,10 @@ fn graphql_errors_are_typed() {
         }
         other => panic!("{other:?}"),
     }
+    // a validation error has no `path`: the query no longer fits the API
     assert!(matches!(
         decode::<serde_json::Value>("me", &fixture("error_validation.json")),
-        Err(MijnError::Graphql { code, .. }) if code == "FIELDS_ON_CORRECT_TYPE"
+        Err(MijnError::SiteChanged { what: "me", detail }) if detail.contains("FIELDS_ON_CORRECT_TYPE")
     ));
     assert!(matches!(
         decode::<MeData>("me", "<html>"),
@@ -175,4 +186,87 @@ fn graphql_errors_are_typed() {
         decode::<MeData>("me", r#"{"data":{"me":{}}}"#),
         Err(MijnError::SiteChanged { what: "me", .. })
     ));
+}
+
+#[test]
+fn a_query_the_api_no_longer_accepts_is_a_changed_api() {
+    // a validation error (no `path`) means the query itself no longer fits the schema
+    match decode::<serde_json::Value>("me", &fixture("error_validation.json")) {
+        Err(MijnError::SiteChanged { what: "me", detail }) => {
+            assert!(detail.contains("FIELDS_ON_CORRECT_TYPE"), "{detail}");
+            assert!(detail.contains("Cannot query field"), "{detail}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // an error without `path` and without a code is a changed API as well
+    let e = decode::<serde_json::Value>("news", r#"{"errors":[{"message":"Syntax Error"}]}"#);
+    assert!(
+        matches!(&e, Err(MijnError::SiteChanged { what: "news", .. })),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn an_unreadable_time_is_a_changed_site_not_raw_text() {
+    assert_eq!(
+        parse::local("news", Some("morgen")),
+        Err(MijnError::SiteChanged {
+            what: "news",
+            detail: "unknown time format \"morgen\"".into()
+        })
+    );
+    assert_eq!(parse::local("news", Some(" ")), Ok(None));
+    assert_eq!(parse::local("news", None), Ok(None));
+    let n: NewsData = decode(
+        "news",
+        r#"{"data":{"news":[{"id":"1","title":"T","publicationDate":"gisteren","urgent":false}]}}"#,
+    )
+    .unwrap();
+    let e = parse::news(n.news.into_iter().next().unwrap()).unwrap_err();
+    assert!(
+        matches!(e, MijnError::SiteChanged { what: "news", .. }),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn summer_time_is_two_hours_ahead_of_utc() {
+    assert_eq!(
+        parse::local("schedule", Some("2026-07-01T08:30:00Z"))
+            .unwrap()
+            .as_deref(),
+        Some("2026-07-01T10:30")
+    );
+    // the night of the change to winter time (2026-10-25 03:00 → 02:00)
+    assert_eq!(
+        parse::local("schedule", Some("2026-10-25T00:30:00Z"))
+            .unwrap()
+            .as_deref(),
+        Some("2026-10-25T02:30")
+    );
+    assert_eq!(
+        parse::local("schedule", Some("2026-10-25T01:30:00Z"))
+            .unwrap()
+            .as_deref(),
+        Some("2026-10-25T02:30")
+    );
+}
+
+#[test]
+fn duplicate_places_and_teachers_are_listed_once() {
+    let data: ScheduleData = decode(
+        "schedule",
+        r#"{"data":{"schedule":[{"__typename":"OrwEducationalActivity","activityId":"a1",
+        "startTime":"2026-12-01T09:30:00Z","endTime":"2026-12-01T11:30:00Z","room":"T4.03",
+        "lecturerRefs":[{"lecturerName":"AB Docent"},{"lecturerName":"CD Docent"},{"lecturerName":"AB Docent"}],
+        "locations":[{"locationName":"T4.03"},{"locationName":"G1"},{"locationName":"T4.03"}],
+        "classCode":"ICTBC1x, ICTBC1d, ICTBC1x"}]}}"#,
+    )
+    .unwrap();
+    let a = parse::activity(data.schedule.into_iter().next().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(a.teachers, vec!["AB Docent", "CD Docent"]);
+    assert_eq!(a.location.as_deref(), Some("T4.03, G1"));
+    assert_eq!(a.groups, vec!["ICTBC1x", "ICTBC1d"]);
 }

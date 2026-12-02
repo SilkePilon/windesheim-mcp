@@ -3445,14 +3445,12 @@ dependencies = [
 name = "wh-mijn"
 version = "2.0.0-alpha.1"
 dependencies = [
- "reqwest",
  "schemars",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
- "url",
  "wh-auth",
  "wh-http",
  "wh-session",

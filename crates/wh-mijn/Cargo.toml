@@ -12,15 +12,13 @@ live = []
 [dependencies]
 wh-http.workspace = true
 wh-session.workspace = true
-url.workspace = true
-reqwest.workspace = true
-tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+tokio.workspace = true
 wh-auth.workspace = true
 wiremock.workspace = true
 tempfile.workspace = true

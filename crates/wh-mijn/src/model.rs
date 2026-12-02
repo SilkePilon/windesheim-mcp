@@ -138,6 +138,8 @@ pub struct NewsItem {
     pub kind: NewsKind,
     pub title: String,
     pub text: Option<String>,
+    /// When it was published (local time). For announcements the API only gives the last
+    /// change, so it is that.
     pub published_at: Option<String>,
     pub url: Option<String>,
     pub urgent: bool,
@@ -147,4 +149,14 @@ pub struct NewsItem {
     pub audience: Option<String>,
     /// `Standaard`, `Mededeling`, `Huishoudelijk`, `TestResultNew`, …
     pub category: Option<String>,
+}
+
+/// News, announcements and messages, with what the reader should know about the list itself
+/// (items left out, a cap that was reached).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct News {
+    /// Newest first.
+    pub items: Vec<NewsItem>,
+    /// Remarks about the list (e.g. "only the newest 20 news items were read").
+    pub notes: Vec<String>,
 }

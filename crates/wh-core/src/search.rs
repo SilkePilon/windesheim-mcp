@@ -292,15 +292,21 @@ impl<S: SecretStore + 'static> Core<S> {
     }
 
     async fn mijn_docs(&self, runs: &mut Vec<SourceRun>) -> Option<Vec<Doc>> {
-        let items = record(
+        // personal messages are not indexed, so their query is not sent
+        let news = record(
             runs,
             Origin::Mijn,
             "news",
-            self.mijn.news(None, None).await,
+            self.mijn
+                .news_of(
+                    &[wh_mijn::NewsKind::News, wh_mijn::NewsKind::Announcement],
+                    None,
+                )
+                .await,
             Failure::Mijn,
         )?;
         Some(
-            items
+            news.items
                 .iter()
                 .filter_map(|n| {
                     let (kind, prefix) = match n.kind {

@@ -9,13 +9,29 @@ use crate::graphql::{
 };
 use crate::model::{Activity, ActivityKind, CourseResult, NewsItem, NewsKind, Study, TestResult};
 
-/// A UTC time from the API as local Dutch time; an unknown format stays as it is.
-pub fn local(utc: Option<&str>) -> Option<String> {
-    let t = utc?.trim();
-    if t.is_empty() {
-        return None;
+/// A UTC time from the API as local Dutch time (`None` when empty); a time in an unknown format
+/// is a changed answer of `what` (spec §7: never guess, never pass raw text on as a time).
+pub fn local(what: &'static str, utc: Option<&str>) -> Result<Option<String>, MijnError> {
+    let Some(t) = utc.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    clock::local_from_utc(t)
+        .map(Some)
+        .ok_or_else(|| MijnError::SiteChanged {
+            what,
+            detail: format!("unknown time format {t:?}"),
+        })
+}
+
+/// `items` without repeats (also those that are not next to each other), in their first order.
+fn unique(items: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(items.len());
+    for i in items {
+        if !out.contains(&i) {
+            out.push(i);
+        }
     }
-    Some(clock::local_from_utc(t).unwrap_or_else(|| t.to_owned()))
+    out
 }
 
 /// The date of a date-only value (`2026-11-06T00:00:00Z` → `2026-11-06`).
@@ -98,8 +114,8 @@ pub fn activity(a: WireActivity) -> Result<Option<Activity>, MijnError> {
     for l in a.locations.iter().flatten() {
         locations.push(place(l));
     }
-    locations.dedup();
-    let mut teachers: Vec<String> = a
+    let locations = unique(locations);
+    let teachers: Vec<String> = a
         .lecturer_names
         .iter()
         .flatten()
@@ -113,7 +129,7 @@ pub fn activity(a: WireActivity) -> Result<Option<Activity>, MijnError> {
         )
         .filter(|t| !t.is_empty())
         .collect();
-    teachers.dedup();
+    let teachers = unique(teachers);
     let mut groups: Vec<String> = a
         .class_code
         .as_deref()
@@ -124,6 +140,7 @@ pub fn activity(a: WireActivity) -> Result<Option<Activity>, MijnError> {
         .map(str::to_owned)
         .collect();
     groups.extend(a.groups.iter().flatten().cloned());
+    let groups = unique(groups);
     let note = some(a.publication_text.as_deref())
         .or_else(|| some(a.comment.as_deref()).filter(|c| Some(c) != base.as_ref() && *c != title));
     Ok(Some(Activity {
@@ -132,8 +149,8 @@ pub fn activity(a: WireActivity) -> Result<Option<Activity>, MijnError> {
         title,
         course_code: some(a.course_code.as_deref()),
         course: some(a.course_name.as_deref()),
-        starts_at: local(a.start_time.as_deref()),
-        ends_at: local(a.end_time.as_deref()),
+        starts_at: local("schedule", a.start_time.as_deref())?,
+        ends_at: local("schedule", a.end_time.as_deref())?,
         location: (!locations.is_empty()).then(|| locations.join(", ")),
         teachers,
         groups,
@@ -169,8 +186,9 @@ pub fn course_result(c: WireCourseResult, isat_code: &str) -> CourseResult {
     }
 }
 
-pub fn test_result(t: WireTestResult) -> TestResult {
-    TestResult {
+pub fn test_result(t: WireTestResult) -> Result<TestResult, MijnError> {
+    let modified_at = local("test results", t.last_modified.as_deref())?;
+    Ok(TestResult {
         id: t.id,
         course_code: t.course.as_ref().map(|c| c.abbreviation.clone()),
         course: t.course.map(|c| c.name),
@@ -179,54 +197,67 @@ pub fn test_result(t: WireTestResult) -> TestResult {
         status: t.status,
         current: t.current_situation,
         tested_on: date(t.test_date.as_deref()),
-        modified_at: local(t.last_modified.as_deref()),
-    }
+        modified_at,
+    })
 }
 
-pub fn news(n: WireNews) -> NewsItem {
-    NewsItem {
+pub fn news(n: WireNews) -> Result<NewsItem, MijnError> {
+    let published_at = local("news", Some(&n.publication_date))?;
+    Ok(NewsItem {
         id: n.id,
         kind: NewsKind::News,
         title: n.title.trim().to_owned(),
         text: html_text(n.content.as_deref()).or_else(|| trimmed(n.lead.as_deref())),
-        published_at: local(Some(&n.publication_date)),
+        published_at,
         url: trimmed(n.url.as_deref()),
         urgent: n.urgent,
         read: None,
         audience: trimmed(n.target.as_deref()),
         category: trimmed(n.message_type.as_deref()),
-    }
+    })
 }
 
-pub fn announcement(a: WireAnnouncement) -> NewsItem {
+/// An announcement. The API gives no publication date for announcements (the schema's
+/// `Announcement` has only `lastModified`), so `published_at` is the last change.
+pub fn announcement(a: WireAnnouncement) -> Result<NewsItem, MijnError> {
     let targets: Vec<String> = a.targets.into_iter().flatten().collect();
-    NewsItem {
+    let published_at = local("announcements", Some(&a.last_modified))?;
+    Ok(NewsItem {
         id: a.id,
         kind: NewsKind::Announcement,
         title: a.title.trim().to_owned(),
         text: html_text(a.content.as_deref()),
-        published_at: local(Some(&a.last_modified)),
+        published_at,
         url: None,
         urgent: a.urgent,
         read: None,
         audience: (!targets.is_empty()).then(|| targets.join("; ")),
         category: trimmed(a.source.as_deref()).or_else(|| trimmed(a.message_type.as_deref())),
-    }
+    })
 }
 
-pub fn message(m: WireMessage) -> NewsItem {
-    NewsItem {
-        id: m.user_message_id.unwrap_or_default(),
+/// A personal message; `None` for one without an id (it could not be referred to).
+pub fn message(m: WireMessage) -> Result<Option<NewsItem>, MijnError> {
+    let Some(id) = m
+        .user_message_id
+        .map(|i| i.trim().to_owned())
+        .filter(|i| !i.is_empty())
+    else {
+        return Ok(None);
+    };
+    let published_at = local("messages", Some(&m.created_at))?;
+    Ok(Some(NewsItem {
+        id,
         kind: NewsKind::Message,
         title: m.title.trim().to_owned(),
         text: trimmed(Some(&m.message)),
-        published_at: local(Some(&m.created_at)),
+        published_at,
         url: None,
         urgent: false,
         read: Some(m.read),
         audience: None,
         category: trimmed(m.communication_subject.as_deref()),
-    }
+    }))
 }
 
 /// Newest first; items without a time last.
@@ -254,10 +285,13 @@ mod tests {
         );
         assert_eq!(date(Some("2026")), None);
         assert_eq!(
-            local(Some("2026-12-01T09:30:00Z")).as_deref(),
+            local("x", Some("2026-12-01T09:30:00Z")).unwrap().as_deref(),
             Some("2026-12-01T10:30")
         );
-        assert_eq!(local(Some("morgen")).as_deref(), Some("morgen"));
-        assert_eq!(local(Some(" ")), None);
+        assert!(matches!(
+            local("x", Some("morgen")),
+            Err(MijnError::SiteChanged { what: "x", .. })
+        ));
+        assert_eq!(local("x", Some(" ")), Ok(None));
     }
 }

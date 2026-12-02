@@ -49,5 +49,8 @@ async fn every_mijn_read_works_on_the_real_site() {
         results.latest.len()
     );
     let news = value("news", c.news(None, None).await.unwrap());
-    println!("{} news item(s), announcements and messages", news.len());
+    println!(
+        "{} news item(s), announcements and messages",
+        news.items.len()
+    );
 }

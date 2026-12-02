@@ -157,7 +157,7 @@ async fn news_reads_every_announcement_page_and_the_messages() {
     answer(&server, "query Messages", "user_messages.json").await;
     let dir = tempfile::tempdir().unwrap();
     let c = client(&server, dir.path());
-    let all = c.news(None, None).await.unwrap().result.unwrap();
+    let all = c.news(None, None).await.unwrap().result.unwrap().items;
     assert_eq!(all.len(), 2 + 3 + 1);
     assert!(
         all.windows(2)
@@ -168,7 +168,8 @@ async fn news_reads_every_announcement_page_and_the_messages() {
         .await
         .unwrap()
         .result
-        .unwrap();
+        .unwrap()
+        .items;
     assert!(
         since
             .iter()
@@ -181,7 +182,8 @@ async fn news_reads_every_announcement_page_and_the_messages() {
         .await
         .unwrap()
         .result
-        .unwrap();
+        .unwrap()
+        .items;
     assert!(only.iter().all(|i| i.kind == NewsKind::News));
     assert_eq!(server.received_requests().await.unwrap().len(), before + 1);
 }
@@ -278,5 +280,124 @@ async fn kinds_of_activity_are_named() {
             ActivityKind::Lesson,
             ActivityKind::Counselling
         ]
+    );
+}
+
+#[tokio::test]
+async fn unknown_kinds_are_named_once_and_left_out() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(API))
+        .and(body_string_contains("query Schedule"))
+        .respond_with(json(
+            r#"{"data":{"schedule":[{"__typename":"StudentJourneyActivity"},
+            {"__typename":"HolidayActivity","activityId":"h1","startTime":"2026-12-24T23:00:00Z",
+            "endTime":"2026-12-25T23:00:00Z","studyActivity":"Kerstvakantie","source":"HOLIDAY"},
+            {"__typename":"StudentJourneyActivity"},{"__typename":"OtherActivity"}]}}"#
+                .to_owned(),
+        ))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = client(&server, dir.path())
+        .schedule(Some("2026-12-21"), Some("2026-12-27"))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(s.activities.len(), 1);
+    assert_eq!(
+        s.unknown_kinds,
+        vec!["StudentJourneyActivity", "OtherActivity"]
+    );
+}
+
+#[tokio::test]
+async fn a_message_without_id_is_left_out_with_a_note() {
+    let server = MockServer::start().await;
+    answer(&server, "query Me {", "me.json").await;
+    Mock::given(method("POST"))
+        .and(path(API))
+        .and(body_string_contains("query Messages"))
+        .respond_with(json(
+            r#"{"data":{"userMessages":[
+            {"userMessageId":"m1","communicationSubject":"TestResultNew","createdAt":"2026-11-20T14:06:00Z","title":"A","message":"x","read":false},
+            {"userMessageId":null,"communicationSubject":null,"createdAt":"2026-11-21T14:06:00Z","title":"B","message":"y","read":true}]}}"#
+                .to_owned(),
+        ))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let news = client(&server, dir.path())
+        .news(Some(NewsKind::Message), None)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let ids: Vec<&str> = news.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, vec!["m1"]);
+    assert_eq!(news.notes.len(), 1, "{:?}", news.notes);
+    assert!(news.notes[0].contains("without an id"), "{:?}", news.notes);
+}
+
+#[tokio::test]
+async fn hitting_the_news_cap_with_since_says_so() {
+    let server = MockServer::start().await;
+    let items: Vec<serde_json::Value> = (0..20)
+        .map(|i| {
+            json!({ "id": format!("n{i}"), "title": format!("Nieuws {i}"),
+                    "publicationDate": format!("2026-11-{:02}T09:00:00Z", 30 - i), "urgent": false })
+        })
+        .collect();
+    Mock::given(method("POST"))
+        .and(path(API))
+        .and(body_string_contains("query News"))
+        .respond_with(json(json!({ "data": { "news": items } }).to_string()))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = client(&server, dir.path());
+    let news = c
+        .news(Some(NewsKind::News), Some("2026-11-01"))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(news.items.len(), 20);
+    assert!(
+        news.notes.iter().any(|n| n.contains("newest 20")),
+        "{:?}",
+        news.notes
+    );
+    // a `since` within the 20 items: nothing was cut
+    let news = c
+        .news(Some(NewsKind::News), Some("2026-11-25"))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert!(news.notes.is_empty(), "{:?}", news.notes);
+}
+
+#[tokio::test]
+async fn only_the_kinds_asked_for_are_read() {
+    let server = MockServer::start().await;
+    answer(&server, "query News", "news.json").await;
+    answer(&server, "query Announcements", "announcements_page2.json").await;
+    let dir = tempfile::tempdir().unwrap();
+    let news = client(&server, dir.path())
+        .news_of(&[NewsKind::News, NewsKind::Announcement], None)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert!(news.items.iter().all(|i| i.kind != NewsKind::Message));
+    let sent = bodies(&server).await;
+    assert!(
+        !sent
+            .iter()
+            .any(|b| b["query"].as_str().unwrap().contains("query Me {")
+                || b["query"].as_str().unwrap().contains("query Messages")),
+        "{sent:?}"
     );
 }

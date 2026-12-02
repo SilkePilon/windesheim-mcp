@@ -58,6 +58,10 @@ struct Envelope {
 #[derive(Deserialize)]
 struct GqlError {
     message: String,
+    /// The field the error belongs to; a validation or syntax error (the query itself no longer
+    /// fits the API) has none.
+    #[serde(default)]
+    path: Option<Vec<serde_json::Value>>,
     extensions: Option<ErrorExtensions>,
 }
 
@@ -72,9 +76,15 @@ struct Extensions {
     wh_error: Option<String>,
 }
 
+/// Whether `body` is a GraphQL answer that carries errors (whatever its HTTP status).
+pub fn has_errors(body: &str) -> bool {
+    serde_json::from_str::<Envelope>(body).is_ok_and(|e| !e.errors.is_empty())
+}
+
 /// The `data` of a GraphQL answer as `T`, or why not: an `AUTHORIZATION` error, another GraphQL
-/// error (Windesheim's own `whError` text when there is one), an outdated client, or a changed
-/// answer.
+/// error about a field (Windesheim's own `whError` text when there is one), an outdated client,
+/// or a changed answer. An error without `path` (a validation or syntax error: the query no
+/// longer fits the API) is a changed answer as well.
 pub fn decode<T: DeserializeOwned>(what: &'static str, body: &str) -> Result<T, MijnError> {
     let env: Envelope = serde_json::from_str(body).map_err(|e| MijnError::SiteChanged {
         what,
@@ -93,6 +103,16 @@ pub fn decode<T: DeserializeOwned>(what: &'static str, body: &str) -> Result<T, 
             .unwrap_or_else(|| "GRAPHQL".into());
         if code == "AUTHORIZATION" {
             return Err(MijnError::NotAuthorized { what });
+        }
+        if first.path.as_ref().is_none_or(Vec::is_empty) {
+            // not about one field: the API refused the query document itself
+            return Err(MijnError::SiteChanged {
+                what,
+                detail: format!(
+                    "the API no longer accepts the query: {} ({code})",
+                    first.message.trim()
+                ),
+            });
         }
         return Err(MijnError::Graphql {
             what,

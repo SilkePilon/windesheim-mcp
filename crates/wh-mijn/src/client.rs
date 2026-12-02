@@ -16,7 +16,7 @@ use crate::graphql::{
     self, APP_VERSION, AnnouncementsData, CourseResultsData, LatestTestResultsData, MeData,
     MessagesData, NewsData, ProgressData, ScheduleData, TestResultsData,
 };
-use crate::model::{Me, NewsItem, NewsKind, OfficialResults, Schedule, Study};
+use crate::model::{Me, News, NewsItem, NewsKind, OfficialResults, Schedule, Study};
 use crate::parse;
 
 /// The default timetable range: this many days from `from`.
@@ -95,6 +95,8 @@ pub(crate) async fn query<T: DeserializeOwned>(
         return Ok(Err(match graphql::decode::<Value>(what, &body) {
             Err(e @ (MijnError::NotAuthorized { .. } | MijnError::Graphql { .. })) => e,
             Err(e @ MijnError::Outdated(_)) => e,
+            // a refused query (e.g. a validation error, often HTTP 400)
+            Err(e @ MijnError::SiteChanged { .. }) if graphql::has_errors(&body) => e,
             _ => MijnError::Upstream { status, what },
         }));
     }
@@ -294,8 +296,9 @@ impl<S: SecretStore + 'static> MijnClient<S> {
                     let vars = json!({ "id": id, "isat": study.isat_code, "course": c.id });
                     let tests: TestResultsData =
                         mijn_try!(query(&site, "test results", graphql::TEST_RESULTS, vars).await?);
-                    out.tests
-                        .extend(tests.test_results.into_iter().map(parse::test_result));
+                    for t in tests.test_results {
+                        out.tests.push(mijn_try!(parse::test_result(t)));
+                    }
                     out.courses.push(parse::course_result(c, &study.isat_code));
                 }
             }
@@ -314,10 +317,15 @@ impl<S: SecretStore + 'static> MijnClient<S> {
                 )
                 .await?
             );
+            let latest: Vec<_> = mijn_try!(
+                latest
+                    .latest_test_results
+                    .into_iter()
+                    .map(parse::test_result)
+                    .collect::<Result<Vec<_>, _>>()
+            );
             out.latest = latest
-                .latest_test_results
                 .into_iter()
-                .map(parse::test_result)
                 .filter(|t| {
                     matches(
                         t.course_code.as_deref().unwrap_or_default(),
@@ -332,27 +340,63 @@ impl<S: SecretStore + 'static> MijnClient<S> {
 
     /// News, announcements and personal messages (or one `kind`), newest first; `since`: only
     /// those published since this local date or time.
-    pub async fn news(
-        &self,
-        kind: Option<NewsKind>,
-        since: Option<&str>,
-    ) -> Outcome<Vec<NewsItem>> {
+    pub async fn news(&self, kind: Option<NewsKind>, since: Option<&str>) -> Outcome<News> {
+        match kind {
+            Some(k) => self.news_of(&[k], since).await,
+            None => {
+                self.news_of(
+                    &[NewsKind::News, NewsKind::Announcement, NewsKind::Message],
+                    since,
+                )
+                .await
+            }
+        }
+    }
+
+    /// The items of the `kinds` asked for (only their queries are sent), newest first; `since`:
+    /// only those published since this local date or time. The API gives the newest
+    /// [`NEWS_ITEMS`] news items and this client reads at most [`ANNOUNCEMENT_PAGES`] pages of
+    /// announcements: `notes` says when that may have cut the list; a message without an id is
+    /// left out with a note.
+    pub async fn news_of(&self, kinds: &[NewsKind], since: Option<&str>) -> Outcome<News> {
         let since = match since_text(since) {
             Ok(s) => s,
             Err(e) => return Ok(failed(e)),
         };
         let since = &since;
-        let want = move |k: NewsKind| kind.is_none_or(|w| w == k);
+        let want = move |k: NewsKind| kinds.contains(&k);
         self.read(move |site| async move {
             let mut out: Vec<NewsItem> = Vec::new();
+            let mut notes: Vec<String> = Vec::new();
+            // every item of `items` is at or after `since`: older ones may have been cut
+            let all_after = |items: &[NewsItem]| {
+                since.as_ref().is_some_and(|s| {
+                    items
+                        .iter()
+                        .all(|i| i.published_at.as_ref().is_some_and(|p| p >= s))
+                })
+            };
             if want(NewsKind::News) {
                 let data: NewsData = mijn_try!(
                     query(&site, "news", graphql::NEWS, json!({ "n": NEWS_ITEMS })).await?
                 );
-                out.extend(data.news.into_iter().map(parse::news));
+                let items: Vec<NewsItem> = mijn_try!(
+                    data.news
+                        .into_iter()
+                        .map(parse::news)
+                        .collect::<Result<Vec<_>, _>>()
+                );
+                if items.len() as i64 >= NEWS_ITEMS && all_after(&items) {
+                    notes.push(format!(
+                        "only the newest {NEWS_ITEMS} news items were read; there may be more \
+                         since the date asked for"
+                    ));
+                }
+                out.extend(items);
             }
             if want(NewsKind::Announcement) {
                 let mut after: Option<String> = None;
+                let mut more = false;
                 for _ in 0..ANNOUNCEMENT_PAGES {
                     let vars = json!({ "first": ANNOUNCEMENT_PAGE, "after": after });
                     let data: AnnouncementsData = mijn_try!(
@@ -361,13 +405,14 @@ impl<S: SecretStore + 'static> MijnClient<S> {
                     let Some(page) = data.announcements else {
                         break;
                     };
-                    let items: Vec<NewsItem> = page
-                        .items
-                        .unwrap_or_default()
-                        .into_iter()
-                        .flatten()
-                        .map(parse::announcement)
-                        .collect();
+                    let items: Vec<NewsItem> = mijn_try!(
+                        page.items
+                            .unwrap_or_default()
+                            .into_iter()
+                            .flatten()
+                            .map(parse::announcement)
+                            .collect::<Result<Vec<_>, _>>()
+                    );
                     // newest first: a page older than `since` ends the reading
                     let older = since.as_ref().is_some_and(|s| {
                         items
@@ -376,14 +421,24 @@ impl<S: SecretStore + 'static> MijnClient<S> {
                             .all(|p| p < s)
                     });
                     out.extend(items);
+                    more = false;
                     match page
                         .page_info
                         .end_cursor
                         .filter(|_| page.page_info.has_next_page)
                     {
-                        Some(c) if !older && Some(&c) != after.as_ref() => after = Some(c),
+                        Some(c) if !older && Some(&c) != after.as_ref() => {
+                            after = Some(c);
+                            more = true;
+                        }
                         _ => break,
                     }
+                }
+                if more {
+                    notes.push(format!(
+                        "only the first {} announcements were read; older ones were left out",
+                        ANNOUNCEMENT_PAGE * ANNOUNCEMENT_PAGES as i64
+                    ));
                 }
             }
             if want(NewsKind::Message) {
@@ -397,13 +452,24 @@ impl<S: SecretStore + 'static> MijnClient<S> {
                     )
                     .await?
                 );
-                out.extend(data.user_messages.into_iter().map(parse::message));
+                let mut without_id = 0;
+                for m in data.user_messages {
+                    match mijn_try!(parse::message(m)) {
+                        Some(m) => out.push(m),
+                        None => without_id += 1,
+                    }
+                }
+                if without_id > 0 {
+                    notes.push(format!(
+                        "{without_id} personal message(s) without an id were left out"
+                    ));
+                }
             }
             if let Some(s) = since {
                 out.retain(|i| i.published_at.as_ref().is_some_and(|p| p >= s));
             }
             parse::newest_first(&mut out);
-            Ok(Ok(out))
+            Ok(Ok(News { items: out, notes }))
         })
         .await
     }

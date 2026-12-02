@@ -344,7 +344,7 @@ impl<S: SecretStore + 'static> Core<S> {
             self.mijn.news(None, Some(&local(Origin::Mijn))).await,
             Failure::Mijn,
         ) {
-            items.extend(list.iter().map(item::mijn_news));
+            items.extend(list.items.iter().map(item::mijn_news));
         }
 
         items.sort_by(|a, b| b.at_unix.cmp(&a.at_unix).then(a.source.cmp(&b.source)));
