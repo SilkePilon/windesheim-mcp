@@ -4,8 +4,8 @@
 //! run in one closure, so one tool call takes the lock once.
 //!
 //! Brightspace rarely answers a lost session with 401: an API call then answers 403 with a short
-//! text body, the same answer a course without a grades tool gives. A 403 is therefore checked
-//! against `whoami`: when that works, the 403 is Brightspace's answer ([`BsError::Forbidden`]),
+//! text body, the same answer a course without a grades tool gives. A 403 is therefore always
+//! checked against `whoami` (also one that says "Not Authorized"): when that works, the 403 is Brightspace's answer ([`BsError::Forbidden`]),
 //! else the session is gone ([`SessionError::SignedOut`], so `with_session` re-logs in).
 
 use std::sync::Arc;
@@ -90,13 +90,10 @@ pub(crate) async fn get_page(site: &Site, path: &str) -> Step<Page> {
     Ok(site.checked(page)?.map_err(BsError::from))
 }
 
-/// A 403 is Brightspace's answer when it says "Not Authorized" or `whoami` still works; else
-/// the session is gone.
+/// A 403 is Brightspace's answer when `whoami` still works (one request; the body alone proves
+/// nothing: "Not Authorized" may also come with a lost session); else the session is gone.
 pub(crate) async fn forbidden<T>(site: &Site, page: Page) -> Step<T> {
     let what = || BsError::Forbidden(format!("{} (HTTP 403)", page.url.path()));
-    if page.body.to_lowercase().contains("not authorized") {
-        return Ok(Err(what()));
-    }
     let url = bs_try!(bs_url(site, &format!("/d2l/api/lp/{LP}/users/whoami")));
     let me = site.http.get(&url).await?;
     let works = me.status == 200

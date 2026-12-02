@@ -264,7 +264,30 @@ async fn not_authorized_is_brightspaces_answer() {
         matches!(&e, BsError::Forbidden(m) if m.contains("content/toc")),
         "{e}"
     );
-    assert_eq!(hits(&server, &format!("{LP}/users/whoami")).await, 0);
+    // the body alone proves nothing: one `whoami` confirms the session works
+    assert_eq!(hits(&server, &format!("{LP}/users/whoami")).await, 1);
+}
+
+#[tokio::test]
+async fn not_authorized_with_a_lost_session_is_a_sign_out() {
+    let server = MockServer::start().await;
+    common::login_needed(&server).await;
+    // every API call answers 403 "Not Authorized", whoami too
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .insert_header("content-type", "application/json; charset=UTF-8")
+                .set_body_string(r#"{"Errors":[{"Message":"Not Authorized"}]}"#),
+        )
+        .with_priority(10)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = client(&server, dir.path())
+        .courses(false)
+        .await
+        .unwrap_err();
+    assert!(matches!(e.root(), SessionError::LoginRequired), "{e}");
 }
 
 #[tokio::test]
