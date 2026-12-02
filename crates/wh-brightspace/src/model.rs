@@ -166,6 +166,9 @@ pub struct SubmissionOut {
     pub late: bool,
     pub comment: Option<String>,
     pub files: Vec<FileRef>,
+    /// How many of the submission's files were deleted (they are not in `files`).
+    #[serde(default)]
+    pub files_removed: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

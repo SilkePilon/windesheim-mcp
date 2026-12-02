@@ -513,6 +513,7 @@ mod tests {
             late: false,
             comment: None,
             files: Vec::new(),
+            files_removed: 0,
         };
         assert!(same_ids(&[s(2), s(1)], &[s(1), s(2)]));
         assert!(!same_ids(&[s(1)], &[s(1), s(2)]));

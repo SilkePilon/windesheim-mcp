@@ -333,6 +333,7 @@ pub fn assignment(
                             .to_string(),
                         })
                         .collect(),
+                    files_removed: s.files.iter().filter(|f| f.is_deleted).count() as u64,
                 })
                 .collect();
             let group = e.entity.entity_type.eq_ignore_ascii_case("group");

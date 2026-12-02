@@ -257,7 +257,9 @@ pub fn bs_submit_summary(plan: &SubmitPlan) -> String {
         .earlier
         .iter()
         .flat_map(|e| {
-            if e.files.is_empty() {
+            if e.files.is_empty() && e.files_removed > 0 {
+                vec!["an earlier submission (files removed)".to_owned()]
+            } else if e.files.is_empty() {
                 vec!["a text-only submission".to_owned()]
             } else {
                 e.files.iter().map(|f| quoted(&f.name)).collect()
@@ -325,6 +327,7 @@ mod tests {
                     submitted_at: None,
                     late: false,
                     comment: None,
+                    files_removed: 0,
                     files: vec![wh_brightspace::FileRef {
                         name: (*n).into(),
                         size_bytes: None,
@@ -365,6 +368,15 @@ mod tests {
         let s = bs_submit_summary(&text_only);
         assert!(
             s.contains("This replaces the earlier submission (a text-only submission)."),
+            "{s}"
+        );
+        // one whose files were all deleted is no text-only submission
+        let mut removed = plan(Some(SubmissionRule::KeepAll), &["x"]);
+        removed.earlier[0].files.clear();
+        removed.earlier[0].files_removed = 2;
+        let s = bs_submit_summary(&removed);
+        assert!(
+            s.contains("Earlier submissions stay (an earlier submission (files removed))."),
             "{s}"
         );
         let s = bs_submit_summary(&plan(Some(SubmissionRule::OnlyOne), &[]));

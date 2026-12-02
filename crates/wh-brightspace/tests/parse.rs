@@ -179,6 +179,16 @@ fn a_submission_and_published_feedback() {
     assert_eq!(a.state, SubmissionState::Submitted);
     assert_eq!(a.feedback, None);
     assert_eq!(a.submissions[0].files[0].name, "werkstuk-voorbeeld.pdf");
+    assert_eq!(a.submissions[0].files_removed, 0);
+
+    // a deleted file is not listed, but counted
+    let deleted = fixture("mysubmissions_submitted.json")
+        .replace(r#""IsDeleted": false"#, r#""IsDeleted": true"#);
+    let mine: Vec<EntityDropbox> = parse::json("submissions", &deleted).unwrap();
+    let folder = folders.iter().find(|f| f.id == 179670).unwrap().clone();
+    let a = parse::assignment(202642, "BC1", folder, mine, now(), &origin());
+    assert!(a.submissions[0].files.is_empty());
+    assert_eq!(a.submissions[0].files_removed, 1);
 }
 
 #[test]
