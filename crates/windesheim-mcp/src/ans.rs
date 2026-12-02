@@ -186,9 +186,7 @@ pub async fn download(file: String, dir: Option<PathBuf>, json: bool) -> CliResu
         None => wh_ans::download::default_dir(&paths.state_dir),
     };
     let (file, notice) = answered(client(&paths)?.download(id, &dir).await)?;
-    let uri = url::Url::from_file_path(&file.path)
-        .map(|u| u.to_string())
-        .map_err(|()| format!("not an absolute path: {}", file.path))?;
+    let uri = wh_mcp::downloads::file_uri(&file.path)?;
     let out = DownloadOutput {
         message: download_message(&file),
         file,

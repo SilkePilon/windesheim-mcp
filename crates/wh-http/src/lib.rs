@@ -2,6 +2,7 @@
 
 pub mod client;
 pub mod clock;
+pub mod download;
 pub mod files;
 pub mod forms;
 pub mod site_error;

@@ -3,10 +3,10 @@
 //! The writes (`ans_upload`, `ans_submit`) first read a preview, then need the student's
 //! confirmation (form or `confirm_token`), then run once (`with_session_once`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rmcp::handler::server::wrapper::{Json, Parameters};
-use rmcp::model::{CallToolResult, ContentBlock, Resource};
+use rmcp::model::CallToolResult;
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{schemars, tool, tool_router};
 use serde::Deserialize;
@@ -17,6 +17,7 @@ use crate::ans_output::{
     AssignmentOut, AssignmentsOutput, CoursesOutput, DownloadOutput, ResultOutput, SubmitOutput,
     UploadOutput, WriteState, download_message, quoted, submit_summary, upload_summary,
 };
+use crate::downloads::{file_link, with_link};
 use crate::server::WhServer;
 use crate::writes::{WriteTexts, Written};
 
@@ -244,33 +245,21 @@ impl WhServer {
         Parameters(args): Parameters<DownloadArgs>,
     ) -> Result<CallToolResult, String> {
         let id = upload_id(&args.file, &self.manager()?.endpoints().ans)?;
-        let dir = match args.dir.as_deref() {
-            Some(d) if Path::new(d).is_absolute() => PathBuf::from(d),
-            Some(d) => return Err(format!("`dir` must be an absolute path, not {d:?}")),
-            None => match &self.inner.opts.downloads_dir {
-                Some(d) => d.clone(),
-                None => wh_ans::download::default_dir(self.manager()?.state_dir()),
-            },
-        };
+        let dir = self.download_dir(args.dir.as_deref())?;
         let (file, notice) = self.answer(self.ans()?.download(id, &dir).await).await?;
-        let uri = url::Url::from_file_path(&file.path)
-            .map(|u| u.to_string())
-            .map_err(|()| format!("not an absolute path: {}", file.path))?;
-        let mut link =
-            Resource::new(uri.clone(), file.file_name.clone()).with_size(file.size_bytes);
-        if let Some(ct) = &file.content_type {
-            link = link.with_mime_type(ct.clone());
-        }
+        let (uri, link) = file_link(
+            &file.path,
+            &file.file_name,
+            file.size_bytes,
+            file.content_type.as_deref(),
+        )?;
         let out = DownloadOutput {
             message: download_message(&file),
             file,
             uri,
             notice,
         };
-        let value = serde_json::to_value(&out).map_err(|e| e.to_string())?;
-        let mut result = CallToolResult::structured(value);
-        result.content.push(ContentBlock::resource_link(link));
-        Ok(result)
+        with_link(&out, link)
     }
 
     #[tool(

@@ -13,13 +13,13 @@ use wh_session::{
     PageProblem, Renewal, SecretStore, SessionManager, Site, Source, after_renewal, most,
 };
 
-use crate::download::TRANSFER_IDLE;
 use crate::error::{AnsError, ParseError};
 use crate::model::{
     Assignment, AssignmentResult, Course, QuestionResult, ResultDetail, ResultPage, ResultState,
     ResultsFeed, Schedule, UploadState,
 };
 use crate::parse;
+use wh_session::download::TRANSFER_IDLE;
 
 /// Ans' id for Windesheim.
 pub const UNIVERSITY: u64 = 178;

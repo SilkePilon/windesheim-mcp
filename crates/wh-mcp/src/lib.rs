@@ -10,6 +10,7 @@ pub mod ans_tools;
 pub mod bs_output;
 pub mod bs_tools;
 pub mod confirm;
+pub mod downloads;
 pub mod errors;
 pub mod job;
 pub mod output;

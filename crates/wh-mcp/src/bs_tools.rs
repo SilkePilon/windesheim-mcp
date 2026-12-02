@@ -2,10 +2,10 @@
 //! tool's reads take the session lock once. `bs_download` holds the lock only until Brightspace's
 //! answer headers are in.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rmcp::handler::server::wrapper::{Json, Parameters};
-use rmcp::model::{CallToolResult, ContentBlock, Resource};
+use rmcp::model::CallToolResult;
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{schemars, tool, tool_router};
 use serde::Deserialize;
@@ -17,6 +17,7 @@ use crate::bs_output::{
     BsAnnouncementsOutput, BsAssignmentsOutput, BsCalendarOutput, BsContentOutput, BsCoursesOutput,
     BsDownloadOutput, BsGradesOutput, BsSubmitOutput, bs_download_message, bs_submit_summary,
 };
+use crate::downloads::{file_link, with_link};
 use crate::server::WhServer;
 use crate::writes::{WriteTexts, Written};
 
@@ -92,20 +93,6 @@ pub struct BsSubmitArgs {
 impl WhServer {
     pub(crate) fn bs(&self) -> Result<&BsClient<DynStore>, String> {
         self.inner.bs.as_ref().map_err(Clone::clone)
-    }
-
-    /// The directory a download goes to: the call's absolute `dir`, else the server's.
-    pub(crate) fn download_dir(&self, dir: Option<&str>) -> Result<PathBuf, String> {
-        match dir {
-            Some(d) if Path::new(d).is_absolute() => Ok(PathBuf::from(d)),
-            Some(d) => Err(format!("`dir` must be an absolute path, not {d:?}")),
-            None => match &self.inner.opts.downloads_dir {
-                Some(d) => Ok(d.clone()),
-                None => Ok(wh_brightspace::download::default_dir(
-                    self.manager()?.state_dir(),
-                )),
-            },
-        }
     }
 }
 
@@ -268,24 +255,19 @@ impl WhServer {
         let item: Item = args.item.parse()?;
         let dir = self.download_dir(args.dir.as_deref())?;
         let (file, notice) = self.answer(self.bs()?.download(item, &dir).await).await?;
-        let uri = url::Url::from_file_path(&file.path)
-            .map(|u| u.to_string())
-            .map_err(|()| format!("not an absolute path: {}", file.path))?;
-        let mut link =
-            Resource::new(uri.clone(), file.file_name.clone()).with_size(file.size_bytes);
-        if let Some(ct) = &file.content_type {
-            link = link.with_mime_type(ct.clone());
-        }
+        let (uri, link) = file_link(
+            &file.path,
+            &file.file_name,
+            file.size_bytes,
+            file.content_type.as_deref(),
+        )?;
         let out = BsDownloadOutput {
             message: bs_download_message(&file),
             file,
             uri,
             notice,
         };
-        let value = serde_json::to_value(&out).map_err(|e| e.to_string())?;
-        let mut result = CallToolResult::structured(value);
-        result.content.push(ContentBlock::resource_link(link));
-        Ok(result)
+        with_link(&out, link)
     }
 
     #[tool(

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use url::Url;
 use wh_http::{Page, clock, safe_url};
+use wh_session::download::TRANSFER_IDLE;
 use wh_session::{SecretStore, SessionError, SessionManager, Site, Source};
 
 use crate::error::{BsError, ParseError};
@@ -37,8 +38,6 @@ const CALENDAR_BATCH: usize = 20;
 const CALENDAR_DAYS: i64 = 28;
 /// The longest calendar range one call reads.
 const CALENDAR_MAX_DAYS: i64 = 366;
-/// The longest wait for an answer or the next chunk of a transfer.
-pub(crate) const TRANSFER_IDLE: Duration = Duration::from_secs(60);
 
 /// Brightspace's answer once the session worked, and how the session was obtained.
 pub type Answer<T> = wh_session::Answer<T, BsError>;
