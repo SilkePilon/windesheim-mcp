@@ -107,6 +107,28 @@ pub fn result(html: &str) -> Result<ResultPage, ParseError> {
     })
 }
 
+/// The first line of a question's text, the one Ans shows (`.line-clamp-1`): the text up to
+/// the next block (`<div>`, `<p>`, `<br>`, ...) once there is any. A teacher may put more
+/// below the title ("Omschrijving").
+fn first_line(el: ElementRef<'_>) -> String {
+    const BLOCKS: [&str; 12] = [
+        "div", "p", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6",
+    ];
+    let mut out = String::new();
+    for node in el.descendants().skip(1) {
+        if let Some(t) = node.value().as_text() {
+            out.push_str(t);
+            out.push(' ');
+        } else if let Some(e) = node.value().as_element()
+            && BLOCKS.contains(&e.name())
+            && !out.trim().is_empty()
+        {
+            break;
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn question(link: ElementRef<'_>, section: &str) -> Result<Question, ParseError> {
     let href = link.value().attr("href").unwrap_or_default().to_owned();
     let code = text(link);
@@ -117,7 +139,7 @@ fn question(link: ElementRef<'_>, section: &str) -> Result<Question, ParseError>
         .ok_or_else(|| ParseError::new(PAGE, format!("question {code}: no row")))?;
     Ok(Question {
         title: first(row, ".line-clamp-1")
-            .map(text)
+            .map(first_line)
             .ok_or_else(|| ParseError::new(PAGE, format!("question {code}: no title")))?,
         section: section.to_owned(),
         score: first(row, ".flex-shrink-0")

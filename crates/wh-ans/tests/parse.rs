@@ -421,6 +421,23 @@ fn a_result_with_nothing_to_show_is_an_error() {
 }
 
 #[test]
+fn a_question_title_is_its_first_line_as_ans_shows_it() {
+    // A teacher's question text over two lines: Ans clamps it to the first one.
+    let html = broken_result(
+        "</strong></div></article>",
+        "</strong></div><div>Omschrijving</div></article>",
+    );
+    let r = parse::result(&html).unwrap();
+    assert_eq!(r.questions[0].title, "IP plan");
+}
+
+#[test]
+fn a_question_title_without_blocks_is_its_whole_text() {
+    let html = broken_result("<div><strong>IP plan", "IP <em>plan</em><div><strong>");
+    assert_eq!(parse::result(&html).unwrap().questions[0].title, "IP plan");
+}
+
+#[test]
 fn a_question_without_title_is_an_error() {
     assert!(parse::result(&broken_result("class=\"line-clamp-1\"", "class=\"x\"")).is_err());
 }
