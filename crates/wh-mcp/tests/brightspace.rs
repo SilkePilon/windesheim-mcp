@@ -87,7 +87,7 @@ pub fn opts_codes() -> (ServerOptions, Codes) {
         notify: false,
         step_wait: Duration::from_secs(5),
         wait: Duration::from_secs(5),
-        unix_now: fixed_unix,
+        now: fixed_unix,
         confirm_notifier: Notifier::new(move |code: &ConfirmCode| {
             seen.lock().unwrap().push(code.clone());
             Ok(())

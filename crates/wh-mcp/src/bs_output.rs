@@ -9,7 +9,7 @@ use wh_brightspace::{
     Event, Phase, SubmissionOut, SubmissionRule, SubmissionState, SubmitPlan,
 };
 
-use crate::ans_output::{WriteState, quoted};
+use crate::output::{WriteState, quoted};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BsCoursesOutput {

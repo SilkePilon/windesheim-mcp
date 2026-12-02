@@ -8,6 +8,8 @@ use wh_ans::{
     UploadPlan,
 };
 
+use crate::output::{WriteState, quoted};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CoursesOutput {
     pub courses: Vec<Course>,
@@ -123,20 +125,6 @@ pub struct DownloadOutput {
     pub message: String,
 }
 
-/// How a write tool call ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum WriteState {
-    /// Done on the site (Ans or Brightspace).
-    Done,
-    /// Nothing was done: a confirmation code is on the student's screen. Show `summary`, ask the
-    /// student for the code, and call the tool again with the same arguments and the code as
-    /// `confirm_token`.
-    ConfirmationRequired,
-    /// The student did not confirm; nothing was done.
-    Cancelled,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UploadOutput {
     pub state: WriteState,
@@ -165,12 +153,6 @@ pub struct SubmitOutput {
     pub uploads: Vec<Upload>,
     pub notice: Option<String>,
     pub message: String,
-}
-
-/// Text from Ans or the file system in a message: quoted, with quotes and control characters
-/// escaped, so it cannot pass for the message's own words.
-pub fn quoted(text: &str) -> String {
-    format!("{text:?}")
 }
 
 /// The `message` of a download (MCP and CLI): Ans' file name and the path quoted.

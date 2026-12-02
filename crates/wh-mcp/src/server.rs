@@ -70,11 +70,10 @@ pub struct ServerOptions {
     /// Where `ans_download` and `bs_download` save files when the call names no directory (default:
     /// `<state_dir>/downloads`).
     pub downloads_dir: Option<PathBuf>,
-    /// The current local Dutch time (`2026-12-02T09:30`) for assignment phases; tests fix it.
-    pub now: fn() -> String,
-    /// The current time in Unix seconds (Brightspace folder phases, late flags, the default
-    /// calendar range); tests fix it.
-    pub unix_now: fn() -> i64,
+    /// The current time in Unix seconds, for every source (Ans assignment phases take the local
+    /// Dutch time derived from it; Brightspace folder phases, late flags and the default calendar
+    /// range take it as it is); tests fix it.
+    pub now: fn() -> i64,
     /// How long a write tool's confirmation code stays valid.
     pub confirm_ttl: Duration,
     /// Shows a write tool's confirmation code to the student only, when the client has no forms.
@@ -95,8 +94,7 @@ impl Default for ServerOptions {
             wait: Duration::from_secs(45),
             elicit_wait: Duration::from_secs(50),
             downloads_dir: None,
-            now: wh_ans::when::amsterdam_now,
-            unix_now: wh_http::clock::unix_now,
+            now: wh_http::clock::unix_now,
             confirm_ttl: Duration::from_secs(600),
             confirm_notifier: Notifier::unavailable(),
             config_dir: None,
@@ -182,7 +180,7 @@ impl WhServer {
                 ans: manager.clone().map(AnsClient::new),
                 bs: manager
                     .clone()
-                    .map(|m| BsClient::new(m).with_clock(opts.unix_now)),
+                    .map(|m| BsClient::new(m).with_clock(opts.now)),
                 manager,
                 confirms: ConfirmTokens::new(opts.confirm_ttl),
                 opts,

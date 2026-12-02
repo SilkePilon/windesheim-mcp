@@ -78,8 +78,9 @@ fn manager(
     Ok(SessionManager::new(store, dir, ep, ACCOUNT.into()))
 }
 
-fn fixed_now() -> String {
-    "2026-12-02T09:30".into()
+fn fixed_now() -> i64 {
+    // 2026-12-02 08:30 UTC: 09:30 in the Netherlands
+    1_796_200_200
 }
 
 /// The confirmation codes the server showed the student (instead of desktop notifications).

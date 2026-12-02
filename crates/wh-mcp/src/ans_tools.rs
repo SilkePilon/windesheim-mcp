@@ -15,9 +15,10 @@ use wh_ans::{AnsClient, Phase};
 use crate::DynStore;
 use crate::ans_output::{
     AssignmentOut, AssignmentsOutput, CoursesOutput, DownloadOutput, ResultOutput, SubmitOutput,
-    UploadOutput, WriteState, download_message, quoted, submit_summary, upload_summary,
+    UploadOutput, download_message, submit_summary, upload_summary,
 };
 use crate::downloads::{file_link, with_link};
+use crate::output::{WriteState, quoted};
 use crate::server::WhServer;
 use crate::writes::{WriteTexts, Written};
 
@@ -189,7 +190,7 @@ impl WhServer {
         let (list, notice) = self
             .answer(self.ans()?.find_assignments(args.course.as_deref()).await)
             .await?;
-        let now = (self.inner.opts.now)();
+        let now = wh_http::clock::amsterdam_local((self.inner.opts.now)());
         let mut assignments: Vec<AssignmentOut> = list
             .into_iter()
             .map(|a| AssignmentOut {

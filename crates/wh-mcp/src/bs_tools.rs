@@ -12,12 +12,12 @@ use serde::Deserialize;
 use wh_brightspace::{BsClient, Item};
 
 use crate::DynStore;
-use crate::ans_output::{WriteState, quoted};
 use crate::bs_output::{
     BsAnnouncementsOutput, BsAssignmentsOutput, BsCalendarOutput, BsContentOutput, BsCoursesOutput,
     BsDownloadOutput, BsGradesOutput, BsSubmitOutput, bs_download_message, bs_submit_summary,
 };
 use crate::downloads::{file_link, with_link};
+use crate::output::{WriteState, quoted};
 use crate::server::WhServer;
 use crate::writes::{WriteTexts, Written};
 
