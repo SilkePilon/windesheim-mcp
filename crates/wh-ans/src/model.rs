@@ -338,6 +338,10 @@ pub struct QuestionResult {
     /// Every teacher comment on this question.
     pub comments: Vec<String>,
     pub objectives: Vec<Objective>,
+    /// Why the question's grading view (levels, comments, objectives) could not be read; the
+    /// points from the result page are still given. `None` when it was read.
+    #[serde(default)]
+    pub detail_unavailable: Option<String>,
 }
 
 /// A result with everything Ans shows about it.

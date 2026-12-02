@@ -91,13 +91,9 @@ pub fn grading(html: &str) -> Result<Grading, ParseError> {
             comments: comments(none),
         });
     }
-    if score.is_some() {
-        if levels.is_empty() {
-            return Err(ParseError::new(PAGE, "a score but no rubric levels"));
-        }
-        if !levels.iter().any(|l| l.selected) {
-            return Err(ParseError::new(PAGE, "a score but no selected level"));
-        }
+    // a question without a rubric has a score and no levels; with levels, one is chosen
+    if score.is_some() && !levels.is_empty() && !levels.iter().any(|l| l.selected) {
+        return Err(ParseError::new(PAGE, "a score but no selected level"));
     }
     if levels.iter().filter(|l| l.selected).count() > 1 {
         return Err(ParseError::new(PAGE, "more than one selected level"));

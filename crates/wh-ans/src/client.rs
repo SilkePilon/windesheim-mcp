@@ -342,28 +342,47 @@ impl<S: SecretStore + 'static> AnsClient<S> {
         .await
     }
 
-    /// A result page plus every question's grading view and the result's files.
+    /// A result page plus every question's grading view and the result's files. A grading
+    /// view that cannot be read (a changed layout, a missing page) leaves that question with the
+    /// result page's points and the reason in `detail_unavailable`; session problems still end
+    /// the call (a sign-out re-logs in and reads again).
     async fn detail(&self, site: &Site, r: ResultPage) -> Step<ResultDetail> {
         let mut questions = Vec::new();
         for q in r.questions {
-            let page = ans_try!(get(site, &q.grading_path).await?);
-            let g = ans_try!(self.parsed(&page, parse::grading(&page.body)));
-            let comments = g
-                .levels
-                .iter()
-                .flat_map(|l| l.comments.iter().cloned())
-                .chain(g.comments.iter().cloned())
-                .collect();
-            questions.push(QuestionResult {
-                chosen_level: g.levels.iter().find(|l| l.selected).map(|l| l.name.clone()),
-                comments,
-                objectives: g.objectives,
-                levels: g.levels,
-                score: q.score.or(g.score),
-                code: q.code,
-                title: q.title,
-                section: q.section,
-            });
+            let grading = match get(site, &q.grading_path).await? {
+                Ok(page) => self.parsed(&page, parse::grading(&page.body)),
+                Err(e) => Err(e),
+            };
+            let question = match grading {
+                Ok(g) => QuestionResult {
+                    chosen_level: g.levels.iter().find(|l| l.selected).map(|l| l.name.clone()),
+                    comments: g
+                        .levels
+                        .iter()
+                        .flat_map(|l| l.comments.iter().cloned())
+                        .chain(g.comments.iter().cloned())
+                        .collect(),
+                    objectives: g.objectives,
+                    levels: g.levels,
+                    score: q.score.or(g.score),
+                    code: q.code,
+                    title: q.title,
+                    section: q.section,
+                    detail_unavailable: None,
+                },
+                Err(e) => QuestionResult {
+                    chosen_level: None,
+                    comments: Vec::new(),
+                    objectives: Vec::new(),
+                    levels: Vec::new(),
+                    score: q.score,
+                    code: q.code,
+                    title: q.title,
+                    section: q.section,
+                    detail_unavailable: Some(e.to_string()),
+                },
+            };
+            questions.push(question);
         }
         let files = match &r.files_path {
             Some(path) => {

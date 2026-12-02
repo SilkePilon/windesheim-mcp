@@ -139,6 +139,52 @@ async fn a_graded_assignment_has_points_levels_comments_and_files() {
 }
 
 #[tokio::test]
+async fn one_unreadable_question_does_not_hide_the_result() {
+    for broken in [
+        // a changed layout
+        common::html(
+            fixture("grading_comment.html", "http://x").replace("data-js-review-panel", "x"),
+        ),
+        // a grading view that is gone
+        ResponseTemplate::new(404),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "{COURSE}/assignments/1947974/grading/view/20000002"
+            )))
+            .respond_with(broken)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        graded_assignment(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let r = client(&server, dir.path())
+            .result(1947974)
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(r.state, ResultState::Graded);
+        let detail = r.result.unwrap();
+        assert_eq!(detail.points.unwrap().achieved, "6.0");
+        assert_eq!(detail.files[0].upload_id, 30000001);
+        let (q1, q2) = (&detail.questions[0], &detail.questions[1]);
+        assert_eq!(q1.chosen_level.as_deref(), Some("Op niveau"));
+        assert_eq!(q1.detail_unavailable, None);
+        // the result page's points stay; the detail says why it is missing
+        assert_eq!(q2.code, "1b");
+        assert!(q2.score.is_some());
+        assert!(q2.levels.is_empty() && q2.chosen_level.is_none());
+        let why = q2.detail_unavailable.as_deref().unwrap();
+        assert!(
+            why.contains("grading") || why.contains("not found"),
+            "{why}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_open_assignment_has_no_result() {
     let server = MockServer::start().await;
     let base = server.uri();

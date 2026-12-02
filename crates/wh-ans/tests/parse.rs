@@ -441,10 +441,12 @@ fn broken_grading(from: &str, to: &str) -> String {
 }
 
 #[test]
-fn a_score_without_levels_is_an_error() {
+fn a_score_without_rubric_levels_is_a_question_without_a_rubric() {
     let html = broken_grading("id=\"criteria_submission_20000001\"", "id=\"x_20000001\"")
         .replace("data-cy=\"none-above-score\"", "data-cy=\"x\"");
-    assert!(parse::grading(&html).is_err());
+    let g = parse::grading(&html).unwrap();
+    assert!(g.levels.is_empty());
+    assert_eq!(g.score.unwrap().achieved, "2.0");
 }
 
 #[test]
