@@ -3461,6 +3461,7 @@ dependencies = [
  "url",
  "wh-ans",
  "wh-auth",
+ "wh-brightspace",
  "wh-mcp",
  "wh-session",
 ]

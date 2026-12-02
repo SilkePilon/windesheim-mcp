@@ -12,6 +12,7 @@ wh-auth.workspace = true
 wh-session.workspace = true
 wh-mcp.workspace = true
 wh-ans.workspace = true
+wh-brightspace.workspace = true
 url.workspace = true
 serde.workspace = true
 tokio.workspace = true

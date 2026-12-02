@@ -1,4 +1,5 @@
 mod ans;
+mod bs;
 mod commands;
 mod terminal;
 
@@ -49,6 +50,81 @@ enum Command {
     Ans {
         #[command(subcommand)]
         command: AnsCommand,
+    },
+    /// Brightspace: courses, content, assignments, grades, announcements, calendar and files
+    /// (read only)
+    Bs {
+        #[command(subcommand)]
+        command: BsCommand,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+enum BsCommand {
+    /// Your courses
+    Courses {
+        /// Also courses that are no longer active
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// A course's modules and topics
+    Content {
+        /// A course id or part of its name or code
+        course: String,
+        /// One module: its id, its title, or titles separated by " > "
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dropbox folders with due dates, your submissions and feedback
+    Assignments {
+        /// A course id or part of its name (default: every active course)
+        #[arg(long)]
+        course: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Your released grades
+    Grades {
+        /// A course id or part of its name (default: every active course)
+        #[arg(long)]
+        course: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Course announcements, newest first
+    Announcements {
+        /// A course id or part of its name (default: every active course)
+        #[arg(long)]
+        course: Option<String>,
+        /// Only those published since this date (2026-11-01)
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Your calendar events (default: today and the next 28 days)
+    Calendar {
+        /// First day (2026-12-02)
+        #[arg(long)]
+        from: Option<String>,
+        /// Last day, inclusive
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download a file by its `download` reference (from content, assignments or announcements)
+    Download {
+        item: String,
+        /// Directory to save into (default: the downloads dir in the state dir)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -142,6 +218,19 @@ fn main() -> ExitCode {
                 } => ans::assignments(course, status, json).await,
                 AnsCommand::Result { assignment, json } => ans::result(assignment, json).await,
                 AnsCommand::Download { file, dir, json } => ans::download(file, dir, json).await,
+            },
+            Some(Command::Bs { command }) => match command {
+                BsCommand::Courses { all, json } => bs::courses(all, json).await,
+                BsCommand::Content { course, path, json } => bs::content(course, path, json).await,
+                BsCommand::Assignments { course, json } => bs::assignments(course, json).await,
+                BsCommand::Grades { course, json } => bs::grades(course, json).await,
+                BsCommand::Announcements {
+                    course,
+                    since,
+                    json,
+                } => bs::announcements(course, since, json).await,
+                BsCommand::Calendar { from, to, json } => bs::calendar(from, to, json).await,
+                BsCommand::Download { item, dir, json } => bs::download(item, dir, json).await,
             },
         }
     })
@@ -263,6 +352,116 @@ mod tests {
         );
         // no write commands: upload and submit need the MCP confirmation
         assert!(Cli::try_parse_from(["windesheim-mcp", "ans", "submit", "1"]).is_err());
+    }
+
+    #[test]
+    fn parses_the_bs_subcommands() {
+        let cli = Cli::try_parse_from(["windesheim-mcp", "bs", "courses", "--all"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Bs {
+                command: BsCommand::Courses {
+                    all: true,
+                    json: false
+                }
+            })
+        );
+        let cli = Cli::try_parse_from([
+            "windesheim-mcp",
+            "bs",
+            "content",
+            "202642",
+            "--path",
+            "Week 2",
+            "--json",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Bs {
+                command: BsCommand::Content {
+                    course: "202642".into(),
+                    path: Some("Week 2".into()),
+                    json: true
+                }
+            })
+        );
+        let cli = Cli::try_parse_from([
+            "windesheim-mcp",
+            "bs",
+            "calendar",
+            "--from",
+            "2026-12-01",
+            "--to",
+            "2026-12-31",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Bs {
+                command: BsCommand::Calendar {
+                    from: Some("2026-12-01".into()),
+                    to: Some("2026-12-31".into()),
+                    json: false
+                }
+            })
+        );
+        let cli = Cli::try_parse_from(["windesheim-mcp", "bs", "download", "topic/202642/1698579"])
+            .unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Bs {
+                command: BsCommand::Download {
+                    item: "topic/202642/1698579".into(),
+                    dir: None,
+                    json: false
+                }
+            })
+        );
+        // `--course` needs a value
+        assert!(Cli::try_parse_from(["windesheim-mcp", "bs", "assignments", "--course"]).is_err());
+        assert!(Cli::try_parse_from(["windesheim-mcp", "bs", "grades", "--json"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "windesheim-mcp",
+                "bs",
+                "announcements",
+                "--since",
+                "2026-11-01"
+            ])
+            .is_ok()
+        );
+        // no write command: submitting needs the MCP confirmation
+        assert!(Cli::try_parse_from(["windesheim-mcp", "bs", "submit", "1"]).is_err());
+    }
+
+    #[test]
+    fn brightspace_text_cannot_steer_the_terminal() {
+        use wh_brightspace::{Course, Event};
+        let out = bs::render_courses(&[Course {
+            id: 202642,
+            name: "Basis\u{1b}[2J\nICT".into(),
+            code: Some("V.ICTBC1_2627".into()),
+            active: true,
+            can_access: true,
+            last_accessed: None,
+            home_url: None,
+        }]);
+        assert_eq!(out, "    202642  Basis [2J ICT (V.ICTBC1_2627)\n");
+        let out = bs::render_events(&[Event {
+            id: 1,
+            course_id: None,
+            course: None,
+            title: "Inleverpunt\u{202e}".into(),
+            description: None,
+            starts_at: Some("2026-11-06T17:00".into()),
+            ends_at: None,
+            all_day: false,
+            location: None,
+            url: None,
+            link: None,
+        }]);
+        assert_eq!(out, "  2026-11-06 17:00  Inleverpunt \n");
     }
 
     #[test]

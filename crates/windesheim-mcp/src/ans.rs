@@ -39,12 +39,12 @@ fn answered<T>(outcome: Outcome<T>) -> Result<(T, Option<String>), String> {
     }
 }
 
-fn print_json(value: &impl serde::Serialize) -> CliResult {
+pub(crate) fn print_json(value: &impl serde::Serialize) -> CliResult {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
 }
 
-fn print_notice(notice: Option<&str>) {
+pub(crate) fn print_notice(notice: Option<&str>) {
     if let Some(n) = notice {
         eprintln!("{n}");
     }
