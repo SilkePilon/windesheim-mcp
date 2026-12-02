@@ -1,0 +1,20 @@
+{
+ "data": {
+  "courseResults": [
+   {
+    "id": "V.ICTBC1",
+    "testDate": null,
+    "score": "",
+    "scoreAbbreviation": "",
+    "status": "-",
+    "courseName": "Basisconcepten ICT 1",
+    "courseDescription": "Basisconcepten ICT 1",
+    "courseAbbreviation": "V.ICTBC1",
+    "courseEcts": 30
+   }
+  ]
+ },
+ "extensions": {
+  "operationId": "00000000000000000000000000000001"
+ }
+}

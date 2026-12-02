@@ -1,0 +1,26 @@
+{
+ "data": {
+  "userMessages": [
+   {
+    "userMessageId": "00000000-0000-4000-8000-000000000021",
+    "communicationSubject": "TestResultNew",
+    "communicationCategory": "Results",
+    "createdAt": "2026-11-20T14:06:00Z",
+    "title": "Nieuw toetsresultaat",
+    "message": "Er is een nieuw resultaat voor Kennistoets periode 1.",
+    "read": false,
+    "readAt": null,
+    "expiresAt": null,
+    "properties": [
+     {
+      "key": "courseId",
+      "value": "V.ICTBC1"
+     }
+    ]
+   }
+  ]
+ },
+ "extensions": {
+  "operationId": "00000000000000000000000000000001"
+ }
+}

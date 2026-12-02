@@ -1,0 +1,24 @@
+{
+ "errors": [
+  {
+   "message": "Cannot query field 'nope' on type 'query'.",
+   "locations": [
+    {
+     "line": 1,
+     "column": 9
+    }
+   ],
+   "extensions": {
+    "code": "FIELDS_ON_CORRECT_TYPE",
+    "codes": [
+     "FIELDS_ON_CORRECT_TYPE"
+    ],
+    "number": "5.3.1"
+   }
+  }
+ ],
+ "extensions": {
+  "operationId": "00000000000000000000000000000001",
+  "whError": "Cannot query field 'nope' on type 'query'."
+ }
+}

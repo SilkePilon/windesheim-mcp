@@ -1,0 +1,17 @@
+{
+ "data": {
+  "me": {
+   "profile": {
+    "windesheimId": "s1234567",
+    "firstName": "Test",
+    "displayName": "Test Student",
+    "windesheimEmail": "test.student@windesheim.nl",
+    "studentNumber": "1234567",
+    "type": "STUDENT"
+   }
+  }
+ },
+ "extensions": {
+  "operationId": "00000000000000000000000000000001"
+ }
+}

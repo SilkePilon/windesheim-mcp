@@ -1,0 +1,30 @@
+{
+ "data": {
+  "announcements": {
+   "totalCount": 3,
+   "pageInfo": {
+    "hasNextPage": false,
+    "endCursor": "V0RILkFOTi0xNDA="
+   },
+   "items": [
+    {
+     "id": "WDH.ANN-140",
+     "announcementType": "General",
+     "messageType": "Mededeling",
+     "title": "Voorbeeldmededeling 3",
+     "content": "<div class=\"ExternalClass0\"><div>Synthetische <b>mededeling</b> 2.</div><div>Tweede regel.</div></div>",
+     "targets": [
+      "Studenten Zwolle",
+      "Medewerkers Zwolle"
+     ],
+     "source": "Huishoudelijk",
+     "lastModified": "2026-11-20T09:00:00Z",
+     "urgent": false
+    }
+   ]
+  }
+ },
+ "extensions": {
+  "operationId": "00000000000000000000000000000001"
+ }
+}

@@ -1,0 +1,33 @@
+{
+ "data": {
+  "news": [
+   {
+    "id": "633",
+    "title": "Voorbeeldnieuws 1",
+    "publicationDate": "2026-12-01T09:00:10Z",
+    "messageType": "Standaard",
+    "lead": "Synthetische inleiding van dit nieuwsbericht.",
+    "url": "https://liveadminwindesheim.sharepoint.com/sites/WindesheimNieuws/SitePages/voorbeeld-1.aspx",
+    "content": "",
+    "target": "Medewerkers Flevoland;Medewerkers Zwolle;Studenten Flevoland;Studenten Zwolle",
+    "source": "",
+    "urgent": false
+   },
+   {
+    "id": "632",
+    "title": "Voorbeeldnieuws 2",
+    "publicationDate": "2026-11-27T08:11:12Z",
+    "messageType": "Standaard",
+    "lead": "Synthetische inleiding van dit nieuwsbericht.",
+    "url": "https://liveadminwindesheim.sharepoint.com/sites/WindesheimNieuws/SitePages/voorbeeld-2.aspx",
+    "content": "",
+    "target": "Studenten Zwolle",
+    "source": "",
+    "urgent": false
+   }
+  ]
+ },
+ "extensions": {
+  "operationId": "00000000000000000000000000000001"
+ }
+}

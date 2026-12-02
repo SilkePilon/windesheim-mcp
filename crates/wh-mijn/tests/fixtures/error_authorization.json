@@ -1,0 +1,41 @@
+{
+ "errors": [
+  {
+   "message": "Er is een onverwachte fout opgetreden.",
+   "locations": [
+    {
+     "line": 1,
+     "column": 9
+    }
+   ],
+   "path": [
+    "testResultsOrw"
+   ],
+   "extensions": {
+    "code": "AUTHORIZATION",
+    "codes": [
+     "AUTHORIZATION"
+    ]
+   }
+  }
+ ],
+ "data": {
+  "testResultsOrw": null
+ },
+ "extensions": {
+  "whErrors": [
+   [
+    {
+     "language": "en",
+     "value": "An unexpected error occurred."
+    },
+    {
+     "language": "nl",
+     "value": "Er is een onverwachte fout opgetreden."
+    }
+   ]
+  ],
+  "operationId": "00000000000000000000000000000001",
+  "whError": "Er is een onverwachte fout opgetreden."
+ }
+}

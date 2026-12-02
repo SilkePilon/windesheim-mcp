@@ -1,0 +1,94 @@
+{
+ "data": {
+  "schedule": [
+   {
+    "__typename": "TestActivity",
+    "activityId": "00000000-0000-4000-8000-000000000011",
+    "activityDate": "2027-01-21T00:00:00Z",
+    "startTime": "2027-01-21T08:30:00Z",
+    "endTime": "2027-01-21T10:30:00Z",
+    "studyActivity": "BC1 Kennistoets",
+    "source": "TEST",
+    "room": null,
+    "classCode": "ICTBC1toets",
+    "comment": null,
+    "publicationText": "",
+    "status": false,
+    "studyActivityType": "Toets",
+    "courseCode": "V.ICTBC1",
+    "courseName": "Basisconcepten ICT 1",
+    "lecturerNames": [],
+    "extraTime": 0,
+    "test": {
+     "testName": "Kennistoets BC1",
+     "testAbbreviation": "KT1",
+     "testCode": "V.ICTBC1.KT1",
+     "testMethod": "Digitaal"
+    },
+    "location": {
+     "locationName": "G1 en G2",
+     "locationCity": "Zwolle",
+     "locationCode": "TC",
+     "locationOffice": "Campus"
+    }
+   },
+   {
+    "__typename": "OrwEducationalActivity",
+    "activityId": "00000000-0000-4000-8000-000000000012",
+    "activityDate": "2027-01-22T00:00:00Z",
+    "startTime": "2027-01-22T09:00:00Z",
+    "endTime": "2027-01-22T10:00:00Z",
+    "studyActivity": "BC1 Werkcollege",
+    "source": "EDUCATIONAL",
+    "room": null,
+    "classCode": "ICTBC1x",
+    "comment": "",
+    "publicationText": "",
+    "status": false,
+    "studyActivityType": "",
+    "courseCode": "V.ICTBC1",
+    "courseName": "Basisconcepten ICT 1",
+    "educationalActivityName": "Werkcollege netwerken",
+    "educationalActivitySerieName": null,
+    "lecturerRefs": [
+     {
+      "lecturerName": "EF Docent",
+      "lecturerAbbreviation": "EFD"
+     }
+    ],
+    "locations": [
+     {
+      "locationName": "T4.03",
+      "locationCity": "Zwolle",
+      "locationCode": "T4.03",
+      "locationOffice": "T"
+     }
+    ]
+   },
+   {
+    "__typename": "StudentCounsellingActivity",
+    "activityId": "00000000-0000-4000-8000-000000000013",
+    "activityDate": "2027-01-25T00:00:00Z",
+    "startTime": "2027-01-25T13:00:00Z",
+    "endTime": "2027-01-25T13:30:00Z",
+    "studyActivity": "SLB-gesprek",
+    "source": "STUDY_COUNSELLING",
+    "room": null,
+    "classCode": null,
+    "comment": null,
+    "courseCode": null,
+    "courseName": null,
+    "lecturerRefs": [
+     {
+      "lecturerName": "GH Docent",
+      "lecturerAbbreviation": "GHD"
+     }
+    ],
+    "locations": []
+   }
+  ]
+ },
+ "extensions": {
+  "operationId": "00000000000000000000000000000001"
+ }
+}

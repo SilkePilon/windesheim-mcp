@@ -1,0 +1,17 @@
+{
+ "data": {
+  "studyProgressWOS": [
+   {
+    "isatCode": "30020",
+    "description": "B ICT",
+    "ectsAchievedPropaedeutic": 0,
+    "ectsToBeAchievedPropaedeutic": 60,
+    "ectsAchieved": 0,
+    "ectsToBeAchieved": 240
+   }
+  ]
+ },
+ "extensions": {
+  "operationId": "00000000000000000000000000000001"
+ }
+}

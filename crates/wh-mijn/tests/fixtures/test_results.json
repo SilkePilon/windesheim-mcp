@@ -1,0 +1,45 @@
+{
+ "data": {
+  "testResults": [
+   {
+    "id": "90000001",
+    "testDate": "2026-11-06T00:00:00Z",
+    "description": "Kennistoets periode 1",
+    "result": "7,5",
+    "resultAbbreviation": "7,5",
+    "status": "Definitief",
+    "currentSituation": true,
+    "lastModified": "2026-11-20T14:05:00Z",
+    "course": {
+     "abbreviation": "V.ICTBC1",
+     "name": "Basisconcepten ICT 1"
+    },
+    "study": {
+     "isatCode": "30020",
+     "description": "B ICT"
+    }
+   },
+   {
+    "id": "90000002",
+    "testDate": "2026-11-27T00:00:00Z",
+    "description": "Portfolio periode 1",
+    "result": "V",
+    "resultAbbreviation": "V",
+    "status": "Voorlopig",
+    "currentSituation": true,
+    "lastModified": null,
+    "course": {
+     "abbreviation": "V.ICTBC1",
+     "name": "Basisconcepten ICT 1"
+    },
+    "study": {
+     "isatCode": "30020",
+     "description": "B ICT"
+    }
+   }
+  ]
+ },
+ "extensions": {
+  "operationId": "00000000000000000000000000000001"
+ }
+}
