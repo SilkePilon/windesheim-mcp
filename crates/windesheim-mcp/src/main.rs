@@ -1,7 +1,9 @@
+mod ans;
 mod commands;
 mod terminal;
 
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -42,6 +44,50 @@ enum Command {
         /// Also remove the password from the keychain
         #[arg(long)]
         forget_password: bool,
+    },
+    /// Ans: courses, assignments, results and files (read only)
+    Ans {
+        #[command(subcommand)]
+        command: AnsCommand,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+enum AnsCommand {
+    /// Your courses of a school year
+    Courses {
+        /// The school year by its first calendar year (2026 for 2026/27)
+        #[arg(long)]
+        year: Option<i32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Assignments with their deadline and phase
+    Assignments {
+        /// A course id or part of its name (default: every course)
+        #[arg(long)]
+        course: Option<String>,
+        /// upcoming, open, closed or unknown
+        #[arg(long, value_parser = ans::parse_phase)]
+        status: Option<wh_ans::Phase>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// One assignment: state, files, points per question, rubric and comments
+    Result {
+        /// The assignment id (from `ans assignments`)
+        assignment: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download a file by its upload id (from `ans result`)
+    Download {
+        file: String,
+        /// Directory to save into (default: the downloads dir in the state dir)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -87,6 +133,16 @@ fn main() -> ExitCode {
             Some(Command::Status { json }) => commands::status(json).await,
             Some(Command::Doctor) => commands::doctor().await,
             Some(Command::Logout { forget_password }) => commands::logout(forget_password).await,
+            Some(Command::Ans { command }) => match command {
+                AnsCommand::Courses { year, json } => ans::courses(year, json).await,
+                AnsCommand::Assignments {
+                    course,
+                    status,
+                    json,
+                } => ans::assignments(course, status, json).await,
+                AnsCommand::Result { assignment, json } => ans::result(assignment, json).await,
+                AnsCommand::Download { file, dir, json } => ans::download(file, dir, json).await,
+            },
         }
     })
 }
@@ -137,6 +193,107 @@ mod tests {
             Some(Command::Setup {
                 account: Some("s1234567".into())
             })
+        );
+    }
+
+    #[test]
+    fn parses_the_ans_subcommands() {
+        let cli = Cli::try_parse_from(["windesheim-mcp", "ans", "courses", "--json"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Ans {
+                command: AnsCommand::Courses {
+                    year: None,
+                    json: true
+                }
+            })
+        );
+        let cli = Cli::try_parse_from([
+            "windesheim-mcp",
+            "ans",
+            "assignments",
+            "--course",
+            "BC1",
+            "--status",
+            "Open",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Ans {
+                command: AnsCommand::Assignments {
+                    course: Some("BC1".into()),
+                    status: Some(wh_ans::Phase::Open),
+                    json: false
+                }
+            })
+        );
+        assert!(
+            Cli::try_parse_from(["windesheim-mcp", "ans", "assignments", "--status", "soon"])
+                .is_err()
+        );
+        let cli = Cli::try_parse_from(["windesheim-mcp", "ans", "result", "1947974"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Ans {
+                command: AnsCommand::Result {
+                    assignment: 1947974,
+                    json: false
+                }
+            })
+        );
+        let cli = Cli::try_parse_from([
+            "windesheim-mcp",
+            "ans",
+            "download",
+            "30000001",
+            "--dir",
+            "/tmp/x",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Ans {
+                command: AnsCommand::Download {
+                    file: "30000001".into(),
+                    dir: Some(PathBuf::from("/tmp/x")),
+                    json: false
+                }
+            })
+        );
+        // no write commands: upload and submit need the MCP confirmation
+        assert!(Cli::try_parse_from(["windesheim-mcp", "ans", "submit", "1"]).is_err());
+    }
+
+    #[test]
+    fn renders_ans_courses_and_assignments() {
+        use wh_ans::{Assignment, Course, Phase};
+        assert_eq!(
+            ans::render_courses(&[Course {
+                id: 716245,
+                name: "TN ICT Propedeuse BC1".into()
+            }]),
+            "    716245  TN ICT Propedeuse BC1\n"
+        );
+        let a = Assignment {
+            id: 1947974,
+            course_id: 716245,
+            course: "BC1".into(),
+            title: "DP18 - IP Plan".into(),
+            kind: None,
+            ans_status: None,
+            dates: None,
+            starts_at: None,
+            ends_at: Some("2026-12-15T17:00".into()),
+            location: None,
+        };
+        let out = ans::render_assignments(&[wh_mcp::ans_output::AssignmentOut {
+            assignment: a,
+            phase: Phase::Open,
+        }]);
+        assert_eq!(
+            out,
+            "  open     2026-12-15 17:00  1947974  DP18 - IP Plan\n"
         );
     }
 

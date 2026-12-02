@@ -11,7 +11,7 @@ use crate::terminal::TerminalMfa;
 
 pub type CliResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
-fn manager(paths: &Paths) -> Result<SessionManager<KeyringStore>, SessionError> {
+pub(crate) fn manager(paths: &Paths) -> Result<SessionManager<KeyringStore>, SessionError> {
     let account = Config::load(paths)?
         .account()
         .ok_or(SessionError::NoAccount)?;
