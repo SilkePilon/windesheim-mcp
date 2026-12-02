@@ -1,0 +1,26 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for 'dist' (axodotdev cargo-dist). `dist generate` rewrites .github/workflows/release.yml
+# from this file; `dist plan` checks that both agree.
+[dist]
+# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+cargo-dist-version = "0.34.0"
+# CI backends to support
+ci = "github"
+# The installers to generate for each app
+installers = ["shell", "powershell"]
+# Target platforms to build apps for (Rust target-triple syntax). Linux builds are static (musl,
+# built natively with musl-tools on x86_64 and arm64 runners): keyring and notify-rust talk to
+# D-Bus in pure Rust (zbus), the only C code is aws-lc (rustls).
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-apple-darwin", "x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc"]
+# Path that installers should place binaries in
+install-path = ["$XDG_BIN_HOME/", "$XDG_DATA_HOME/../bin", "~/.local/bin"]
+# Whether to install an updater program
+install-updater = false
+# After the GitHub Release: pack the .mcpb bundles, upload them, publish server.json to the MCP
+# Registry (.github/workflows/mcpb.yml)
+post-announce-jobs = ["./mcpb"]
+
+[dist.github-custom-job-permissions]
+mcpb = { contents = "write", id-token = "write" }
