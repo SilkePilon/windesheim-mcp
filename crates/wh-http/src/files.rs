@@ -448,12 +448,12 @@ impl Progress {
 }
 
 /// Reports the time of every read.
-struct Watched {
-    inner: tokio::fs::File,
+struct Watched<R> {
+    inner: R,
     progress: Progress,
 }
 
-impl AsyncRead for Watched {
+impl<R: AsyncRead + Unpin> AsyncRead for Watched<R> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -471,16 +471,131 @@ impl AsyncRead for Watched {
 
 /// `file` as a streamed request body, and its [`Progress`] for [`send_idle`].
 pub fn progress_body(file: tokio::fs::File) -> (reqwest::Body, Progress) {
+    progress_reader(file)
+}
+
+/// Any reader (a file between a body's own head and tail, say) as a streamed request body, and
+/// its [`Progress`] for [`send_idle`].
+pub fn progress_reader<R>(reader: R) -> (reqwest::Body, Progress)
+where
+    R: AsyncRead + Send + Sync + Unpin + 'static,
+{
     let progress = Progress {
         start: Instant::now(),
         last: Arc::new(AtomicU64::new(0)),
     };
     let reader = Watched {
-        inner: file,
+        inner: reader,
         progress: progress.clone(),
     };
     let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(reader));
     (body, progress)
+}
+
+/// A local file as a write preview describes it: what is sent later must be exactly this file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalFile {
+    /// Absolute, without symlinks.
+    pub abs: PathBuf,
+    pub name: String,
+    pub size: u64,
+    /// Modification time in nanoseconds since the Unix epoch, as text (JSON numbers lose
+    /// precision above 2^53).
+    pub modified: String,
+    /// `dev:ino` (Unix only).
+    pub file_id: Option<String>,
+}
+
+/// Why a local file cannot be sent: refused (nothing was sent; the message says why) or an I/O
+/// error while opening it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileProblem {
+    Refused(String),
+    Io(String),
+}
+
+/// The file `abs` as `meta` describes it (from `stat` on the path or `fstat` on an open file).
+fn describe(abs: PathBuf, meta: &std::fs::Metadata) -> Result<LocalFile, FileProblem> {
+    if !meta.is_file() {
+        return Err(FileProblem::Refused(format!(
+            "{} is not a file",
+            abs.display()
+        )));
+    }
+    let name = abs
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| FileProblem::Refused(format!("{} has no file name", abs.display())))?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Ok(LocalFile {
+        abs,
+        name,
+        size: meta.len(),
+        modified: modified.to_string(),
+        file_id: file_id(meta),
+    })
+}
+
+#[cfg(unix)]
+fn file_id(meta: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    Some(format!("{}:{}", meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(_: &std::fs::Metadata) -> Option<String> {
+    None
+}
+
+/// The file `path` leads to now (symlinks resolved).
+pub fn local_file(path: &Path) -> Result<LocalFile, FileProblem> {
+    let abs = std::fs::canonicalize(path)
+        .map_err(|e| FileProblem::Refused(format!("cannot read {}: {e}", path.display())))?;
+    let meta = std::fs::metadata(&abs)
+        .map_err(|e| FileProblem::Refused(format!("cannot read {}: {e}", abs.display())))?;
+    describe(abs, &meta)
+}
+
+/// The file of a preview (`planned`), opened, when its path still leads to exactly that file:
+/// the same path without symlinks, name, size, modification time and (Unix) device and inode,
+/// both on the path and on the open handle (`fstat`), so what is streamed is what was checked.
+/// `what` completes "nothing was …" (`uploaded`, `submitted`).
+pub async fn open_unchanged(
+    planned: &LocalFile,
+    what: &str,
+) -> Result<(tokio::fs::File, LocalFile), FileProblem> {
+    let shown = planned.abs.display();
+    let on_path = local_file(&planned.abs)?;
+    if on_path.abs != planned.abs {
+        return Err(FileProblem::Refused(format!(
+            "{shown} now leads to {}; nothing was {what}",
+            on_path.abs.display()
+        )));
+    }
+    if on_path.name != planned.name {
+        return Err(FileProblem::Refused(format!(
+            "{shown} is called {} now, not {}; nothing was {what}",
+            on_path.name, planned.name
+        )));
+    }
+    let file = tokio::fs::File::open(&planned.abs)
+        .await
+        .map_err(|e| FileProblem::Io(format!("{shown}: {e}")))?;
+    let meta = file
+        .metadata()
+        .await
+        .map_err(|e| FileProblem::Io(format!("{shown}: {e}")))?;
+    let opened = describe(on_path.abs.clone(), &meta)?;
+    if opened != on_path || &opened != planned {
+        return Err(FileProblem::Refused(format!(
+            "{shown} changed since the preview; nothing was {what}"
+        )));
+    }
+    Ok((file, opened))
 }
 
 /// Send `request`, abandoned when its body was not read and no answer came for `idle`.
@@ -702,5 +817,28 @@ mod tests {
             test.check(&"http://u:p@127.0.0.1/a".parse().unwrap())
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn a_previewed_file_must_be_unchanged_when_it_is_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("verslag.pdf");
+        std::fs::write(&path, b"abc").unwrap();
+        let planned = local_file(&path).unwrap();
+        assert_eq!(planned.name, "verslag.pdf");
+        assert_eq!(planned.size, 3);
+        let (_, opened) = open_unchanged(&planned, "submitted").await.unwrap();
+        assert_eq!(opened, planned);
+
+        std::fs::write(&path, b"abcd").unwrap();
+        let e = open_unchanged(&planned, "submitted").await.unwrap_err();
+        assert!(
+            matches!(&e, FileProblem::Refused(m) if m.ends_with("changed since the preview; nothing was submitted")),
+            "{e:?}"
+        );
+        assert!(matches!(
+            local_file(dir.path()),
+            Err(FileProblem::Refused(m)) if m.ends_with("is not a file")
+        ));
     }
 }

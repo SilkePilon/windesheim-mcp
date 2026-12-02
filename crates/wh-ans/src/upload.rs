@@ -29,7 +29,9 @@ use reqwest::multipart::{Form, Part};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 use url::Url;
-use wh_http::files::{TransferPolicy, progress_body, send_idle, transfer_client};
+use wh_http::files::{
+    self, FileProblem, LocalFile, TransferPolicy, progress_body, send_idle, transfer_client,
+};
 use wh_http::{HttpError, Page};
 use wh_session::{Renewal, SecretStore, SessionError, Site, most};
 
@@ -84,106 +86,32 @@ fn uuid_v4() -> String {
     )
 }
 
-/// What the preview and the upload know about the local file.
-#[derive(Debug, PartialEq, Eq)]
-struct LocalFile {
-    /// Absolute, without symlinks.
-    abs: PathBuf,
-    name: String,
-    size: u64,
-    /// Modification time in nanoseconds since the Unix epoch, as text (JSON numbers lose
-    /// precision above 2^53).
-    modified: String,
-    /// `dev:ino` (Unix only).
-    file_id: Option<String>,
-}
-
-/// The file `abs` as `meta` describes it (from `stat` on the path or `fstat` on an open file).
-fn describe(abs: PathBuf, meta: &std::fs::Metadata) -> Result<LocalFile, AnsError> {
-    if !meta.is_file() {
-        return Err(AnsError::Refused(format!(
-            "{} is not a file",
-            abs.display()
-        )));
+/// A local file problem as Ans' answer (nothing was sent).
+fn refused(p: FileProblem) -> AnsError {
+    match p {
+        FileProblem::Refused(m) => AnsError::Refused(m),
+        FileProblem::Io(m) => AnsError::Io(m),
     }
-    let name = abs
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .ok_or_else(|| AnsError::Refused(format!("{} has no file name", abs.display())))?;
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos());
-    Ok(LocalFile {
-        abs,
-        name,
-        size: meta.len(),
-        modified: modified.to_string(),
-        file_id: file_id(meta),
-    })
-}
-
-#[cfg(unix)]
-fn file_id(meta: &std::fs::Metadata) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    Some(format!("{}:{}", meta.dev(), meta.ino()))
-}
-
-#[cfg(not(unix))]
-fn file_id(_: &std::fs::Metadata) -> Option<String> {
-    None
 }
 
 /// The file `path` leads to now (symlinks resolved).
 fn local_file(path: &Path) -> Result<LocalFile, AnsError> {
-    let abs = std::fs::canonicalize(path)
-        .map_err(|e| AnsError::Refused(format!("cannot read {}: {e}", path.display())))?;
-    let meta = std::fs::metadata(&abs)
-        .map_err(|e| AnsError::Refused(format!("cannot read {}: {e}", abs.display())))?;
-    describe(abs, &meta)
+    files::local_file(path).map_err(refused)
 }
 
-/// The file of `plan`, opened, when the path still leads to exactly the file of the preview: the
-/// same path without symlinks, name, size, modification time and (Unix) device and inode, both on
-/// the path and on the open handle (`fstat`), so what is streamed is what was checked.
+/// The file of `plan`, opened, when the path still leads to exactly the file of the preview
+/// ([`files::open_unchanged`]).
 async fn open_planned(plan: &UploadPlan) -> Result<(tokio::fs::File, LocalFile), AnsError> {
-    let on_path = local_file(Path::new(&plan.path))?;
-    let changed = || {
-        AnsError::Refused(format!(
-            "{} changed since the preview; nothing was uploaded",
-            plan.path
-        ))
+    let planned = LocalFile {
+        abs: PathBuf::from(&plan.path),
+        name: plan.file_name.clone(),
+        size: plan.size_bytes,
+        modified: plan.modified.clone(),
+        file_id: plan.file_id.clone(),
     };
-    if on_path.abs != Path::new(&plan.path) {
-        return Err(AnsError::Refused(format!(
-            "{} now leads to {}; nothing was uploaded",
-            plan.path,
-            on_path.abs.display()
-        )));
-    }
-    if on_path.name != plan.file_name {
-        return Err(AnsError::Refused(format!(
-            "{} is called {} now, not {}; nothing was uploaded",
-            plan.path, on_path.name, plan.file_name
-        )));
-    }
-    let file = tokio::fs::File::open(&plan.path)
+    files::open_unchanged(&planned, "uploaded")
         .await
-        .map_err(|e| AnsError::Io(format!("{}: {e}", plan.path)))?;
-    let meta = file
-        .metadata()
-        .await
-        .map_err(|e| AnsError::Io(format!("{}: {e}", plan.path)))?;
-    let opened = describe(on_path.abs.clone(), &meta)?;
-    if opened != on_path
-        || opened.size != plan.size_bytes
-        || opened.modified != plan.modified
-        || opened.file_id != plan.file_id
-    {
-        return Err(changed());
-    }
-    Ok((file, opened))
+        .map_err(refused)
 }
 
 /// `fut` with a limit on the wait.
