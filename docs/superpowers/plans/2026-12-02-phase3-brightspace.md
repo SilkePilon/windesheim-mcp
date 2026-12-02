@@ -7601,7 +7601,7 @@ index ca51a5d..a3a577d 100644
 +  needed, and accepted in this form, is verified on the student's first real use.
 +- `bs_mark_read` dropped (2026-12-02): Valence has no read or unread state for news items. It has
 +  `POST …/news/{id}/dismiss` and `…/restore` (hide an item from the student's list), which is not
-+  "read"; a `bs_dismiss` tool can be added if Silke wants it. `bs_announcements` takes `since` instead
++  "read"; a `bs_dismiss` tool can be added if the author wants it. `bs_announcements` takes `since` instead
 +  of `unread`.
  - `sources` enum values for `schedule` and which personal-message query arguments are required (`userMessages`
    needs `windesheimId`).

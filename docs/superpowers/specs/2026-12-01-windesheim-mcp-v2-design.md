@@ -183,7 +183,7 @@ Read-only unless marked ✍️ (requires confirmation).
 
 Tool names and descriptions in English; source data passed through as-is (mostly Dutch).
 
-**Confirming writes (decision 2026-12-02, Silke).** `ans_upload`/`ans_submit` show a summary (assignment,
+**Confirming writes (decision 2026-12-02, author).** `ans_upload`/`ans_submit` show a summary (assignment,
 course, file names and sizes; Ans text quoted and escaped) in a form. Only when the client cannot show forms
 (no form elicitation, or protocol 2026-07-28, which forbids server-to-client requests) does the server issue a
 code: 8 Crockford base32 characters (≈40 bits), bound to the exact action (assignment, canonical path, size,
@@ -208,7 +208,7 @@ with a file already there says in the summary "this replaces <name>": Ans' page 
 attribute (Dropzone gets no `maxFiles`), so the summary also says to remove the old file in Ans if Ans keeps
 both.
 
-**Downloads (decision 2026-12-02, Silke).** `ans_download` may save into any absolute directory the call
+**Downloads (decision 2026-12-02, author).** `ans_download` may save into any absolute directory the call
 names (no confinement); the default stays `<state_dir>/downloads`. Mitigations: an existing file is never
 overwritten (hard link or `create_new` reservation, ` (1)` suffixes), the file name is Ans' name made safe
 (last path component, no control or reserved characters, no device names, length-capped), and a failed or
@@ -327,7 +327,7 @@ Each phase gets its own implementation plan.
 
 ## 10. Open points
 
-- Decided 2026-12-02 (Silke), see §5: downloads are not confined to a directory (never overwrite, safe names,
+- Decided 2026-12-02 (the author), see §5: downloads are not confined to a directory (never overwrite, safe names,
   Ans-only content); write confirmation without a form uses a code on the student's screen only, and refuses
   when no notification can be shown.
 
@@ -344,7 +344,7 @@ Each phase gets its own implementation plan.
   check is run). Group-folder submissions are not supported yet.
 - `bs_mark_read` dropped (2026-12-02): Valence has no read or unread state for news items. It has
   `POST …/news/{id}/dismiss` and `…/restore` (hide an item from the student's list), which is not
-  "read"; a `bs_dismiss` tool can be added if Silke wants it. `bs_announcements` takes `since` instead
+  "read"; a `bs_dismiss` tool can be added if the author wants it. `bs_announcements` takes `since` instead
   of `unread`.
 - Decided in the phase 4 plan (read probe 2026-12-02, 25 GraphQL queries, no mutation): `schedule` is
   asked with `sources: All` (enum `ActivitySourceEnumType`: `None`, `UserSettings`, `Educational`,

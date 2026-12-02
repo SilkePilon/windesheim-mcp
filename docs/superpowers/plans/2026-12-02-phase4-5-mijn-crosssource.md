@@ -3409,7 +3409,7 @@ index 3eedde1..2705aad 100644
  Tool names and descriptions in English; source data passed through as-is (mostly Dutch).
 @@ -346,8 +346,12 @@ Each phase gets its own implementation plan.
    `POST …/news/{id}/dismiss` and `…/restore` (hide an item from the student's list), which is not
-   "read"; a `bs_dismiss` tool can be added if Silke wants it. `bs_announcements` takes `since` instead
+   "read"; a `bs_dismiss` tool can be added if the author wants it. `bs_announcements` takes `since` instead
    of `unread`.
 -- `sources` enum values for `schedule` and which personal-message query arguments are required (`userMessages`
 -  needs `windesheimId`).

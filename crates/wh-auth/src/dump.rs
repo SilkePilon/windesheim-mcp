@@ -43,7 +43,7 @@ static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 /// `s`/`p` plus digits; only 6-7 digits not preceded by a digit count (checked in [`scrub`]),
-/// so `user_s1234567.jpg` is caught although `_` is a word character.
+/// so `user_s2468135.jpg` is caught although `_` is a word character.
 static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)[sp][0-9]+"));
 static JWT: LazyLock<Regex> =
     LazyLock::new(|| re(r"eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"));
@@ -574,12 +574,12 @@ mod tests {
     #[test]
     fn numbers_next_to_underscores_and_letters_are_scrubbed() {
         let out = redact(
-            r#"<div id="usr_s1234567" class="x_P7654321 keep"><img src="/img/user_s1234567.jpg">
-            <a href="https://h.example/u/s1234567_foto/x">a</a>
-            <p>foto_p7654321.png en ids1234567x, s1234567 s7654321 maar niet 9s1234567 of s12345670</p></div>"#,
+            r#"<div id="usr_s2468135" class="x_P7654321 keep"><img src="/img/user_s2468135.jpg">
+            <a href="https://h.example/u/s2468135_foto/x">a</a>
+            <p>foto_p7654321.png en ids2468135x, s2468135 s7654321 maar niet 9s2468135 of s24681350</p></div>"#,
         );
-        for s in ["1234567", "7654321"] {
-            let leftover = out.replace("9s1234567", "").replace("s12345670", "");
+        for s in ["2468135", "7654321"] {
+            let leftover = out.replace("9s2468135", "").replace("s24681350", "");
             assert!(!leftover.contains(s), "{s} left in:\n{out}");
         }
         line_with(&out, &["div#usr_[redacted].keep"]);
@@ -588,7 +588,7 @@ mod tests {
         line_with(
             &out,
             &[
-                "| foto_[redacted].png en id[redacted]x, [redacted] [redacted] maar niet 9s1234567 of s12345670",
+                "| foto_[redacted].png en id[redacted]x, [redacted] [redacted] maar niet 9s2468135 of s24681350",
             ],
         );
     }

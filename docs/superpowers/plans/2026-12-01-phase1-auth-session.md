@@ -3281,7 +3281,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 ### Task 11: Live check with a real account, live test, docs
 
-This task needs the author (Silke) present to approve 2FA. It talks to the real Windesheim services; do not run it in CI.
+This task needs the author present to approve 2FA. It talks to the real Windesheim services; do not run it in CI.
 
 **Files:**
 - Create: `crates/wh-session/tests/live.rs`
