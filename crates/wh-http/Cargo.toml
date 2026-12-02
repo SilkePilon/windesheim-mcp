@@ -13,9 +13,12 @@ cookie_store.workspace = true
 scraper.workspace = true
 url.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util"] }
+tokio-util.workspace = true
+percent-encoding.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
+tempfile.workspace = true
 wiremock.workspace = true
 url.workspace = true
 

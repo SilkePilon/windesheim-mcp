@@ -1,6 +1,7 @@
 //! HTTP client and HTML form helpers shared by all windesheim-mcp crates.
 
 pub mod client;
+pub mod files;
 pub mod forms;
 
 pub use client::{

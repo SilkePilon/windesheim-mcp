@@ -3366,11 +3366,14 @@ name = "wh-http"
 version = "2.0.0-alpha.1"
 dependencies = [
  "cookie_store",
+ "percent-encoding",
  "reqwest",
  "reqwest_cookie_store",
  "scraper",
+ "tempfile",
  "thiserror",
  "tokio",
+ "tokio-util",
  "url",
  "wiremock",
 ]

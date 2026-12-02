@@ -18,17 +18,13 @@
 //! [`SessionManager::with_session_once`]: wh_session::SessionManager::with_session_once
 
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::task::{Context, Poll};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::multipart::{Form, Part};
-use tokio::io::{AsyncRead, ReadBuf};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 use url::Url;
+use wh_http::files::{progress_body, send_idle};
 use wh_http::{HttpError, Page};
 use wh_session::{Renewal, SecretStore, SessionError, Site};
 
@@ -183,52 +179,6 @@ async fn open_planned(plan: &UploadPlan) -> Result<(tokio::fs::File, LocalFile),
         return Err(changed());
     }
     Ok((file, opened))
-}
-
-/// Reports the time of every read, so a stalled transfer can be told from a slow one.
-struct Progress {
-    inner: tokio::fs::File,
-    start: Instant,
-    last: Arc<AtomicU64>,
-}
-
-impl AsyncRead for Progress {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        let r = Pin::new(&mut this.inner).poll_read(cx, buf);
-        if r.is_ready() {
-            this.last
-                .store(this.start.elapsed().as_millis() as u64, Ordering::Relaxed);
-        }
-        r
-    }
-}
-
-/// `request`, abandoned when the body was not read and no answer came for `idle`.
-async fn send_idle(
-    request: reqwest::RequestBuilder,
-    idle: Duration,
-    start: Instant,
-    last: &AtomicU64,
-) -> Result<reqwest::Response, String> {
-    let send = request.send();
-    tokio::pin!(send);
-    let tick = (idle / 4).max(Duration::from_millis(10));
-    loop {
-        tokio::select! {
-            r = &mut send => return r.map_err(|e| HttpError::from(e).to_string()),
-            () = tokio::time::sleep(tick) => {
-                let quiet = (start.elapsed().as_millis() as u64).saturating_sub(last.load(Ordering::Relaxed));
-                if u128::from(quiet) >= idle.as_millis() {
-                    return Err(format!("no progress for {idle:?}"));
-                }
-            }
-        }
-    }
 }
 
 /// `fut` with a limit on the wait.
@@ -422,14 +372,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
             ));
 
             // 2. the object store (the first write), streamed from the checked handle
-            let start = Instant::now();
-            let last = Arc::new(AtomicU64::new(0));
-            let reader = Progress {
-                inner: file,
-                start,
-                last: last.clone(),
-            };
-            let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(reader));
+            let (body, progress) = progress_body(file);
             let part = Part::stream_with_length(body, size)
                 .file_name(object_name.clone())
                 .mime_str(if mime.is_empty() {
@@ -449,7 +392,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                 .post(&dz.action)
                 .multipart(form)
                 .timeout(UPLOAD_TIMEOUT);
-            let stored = match send_idle(request, idle, start, &last).await {
+            let stored = match send_idle(request, idle, &progress).await {
                 Ok(r) => r,
                 Err(e) => {
                     return Ok(Err(AnsError::Unconfirmed(format!(
