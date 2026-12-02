@@ -1,0 +1,37 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.silkepilon/windesheim-mcp",
+  "title": "Windesheim",
+  "description": "Unofficial: a Windesheim student's own Ans, Brightspace and mijn.windesheim data for AI agents.",
+  "repository": {
+    "url": "https://github.com/SilkePilon/windesheim-mcp",
+    "source": "github"
+  },
+  "version": "2.0.0-alpha.1",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.1/windesheim-mcp-darwin.mcpb",
+      "fileSha256": "SET_BY_CI",
+      "transport": { "type": "stdio" }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.1/windesheim-mcp-win32-x86_64.mcpb",
+      "fileSha256": "SET_BY_CI",
+      "transport": { "type": "stdio" }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.1/windesheim-mcp-linux-x86_64.mcpb",
+      "fileSha256": "SET_BY_CI",
+      "transport": { "type": "stdio" }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.1/windesheim-mcp-linux-aarch64.mcpb",
+      "fileSha256": "SET_BY_CI",
+      "transport": { "type": "stdio" }
+    }
+  ]
+}

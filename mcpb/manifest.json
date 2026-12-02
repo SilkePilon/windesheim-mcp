@@ -1,0 +1,86 @@
+{
+  "$schema": "https://raw.githubusercontent.com/modelcontextprotocol/mcpb/main/schemas/mcpb-manifest-v0.4.schema.json",
+  "manifest_version": "0.4",
+  "name": "windesheim-mcp",
+  "display_name": "Windesheim",
+  "version": "2.0.0-alpha.1",
+  "description": "Your own Windesheim data (Ans, Brightspace, mijn.windesheim.nl) for AI agents. Unofficial.",
+  "long_description": "Logs in to Windesheim with your student account and 2FA (number matching in Microsoft Authenticator) and gives the agent your Ans assignments and results, Brightspace courses, content, assignments, grades and announcements, and your mijn.windesheim timetable, study progress, official results and news. Uploading and submitting work always needs your confirmation. Unofficial student project; not affiliated with or endorsed by Windesheim, Ans or D2L.",
+  "author": {
+    "name": "Silke Pilon",
+    "url": "https://github.com/SilkePilon"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SilkePilon/windesheim-mcp"
+  },
+  "homepage": "https://github.com/SilkePilon/windesheim-mcp",
+  "documentation": "https://github.com/SilkePilon/windesheim-mcp#readme",
+  "support": "https://github.com/SilkePilon/windesheim-mcp/issues",
+  "license": "MIT",
+  "keywords": ["windesheim", "ans", "brightspace", "student", "school"],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/windesheim-mcp",
+    "mcp_config": {
+      "command": "${__dirname}/server/windesheim-mcp",
+      "args": ["serve"],
+      "env": {
+        "WINDESHEIM_ACCOUNT": "${user_config.student_number}",
+        "WINDESHEIM_PASSWORD": "${user_config.password}"
+      },
+      "platform_overrides": {
+        "win32": {
+          "command": "${__dirname}/server/windesheim-mcp.exe"
+        }
+      }
+    }
+  },
+  "user_config": {
+    "student_number": {
+      "type": "string",
+      "title": "Student number",
+      "description": "Your Windesheim student number (s1234567) or full e-mail address.",
+      "required": true
+    },
+    "password": {
+      "type": "string",
+      "title": "Password",
+      "description": "Your Windesheim password. Stored by your client as a secret and passed only to this server, which uses it to log in.",
+      "sensitive": true,
+      "required": true
+    }
+  },
+  "tools": [
+    { "name": "login", "description": "Log in with 2FA; returns the number to approve in Microsoft Authenticator (or asks for a code)." },
+    { "name": "login_wait", "description": "Wait for the running login's next step." },
+    { "name": "login_code", "description": "Give the running login a verification code." },
+    { "name": "status", "description": "Per source (Ans, Brightspace, mijn), whether the session works or needs a login." },
+    { "name": "logout", "description": "Remove the stored session." },
+    { "name": "ans_courses", "description": "Your Ans courses of one school year." },
+    { "name": "ans_assignments", "description": "Ans assignments with dates and phase (upcoming, open, closed)." },
+    { "name": "ans_result", "description": "One Ans assignment: state, files, points, rubric levels and teacher comments." },
+    { "name": "ans_download", "description": "Download a file from Ans." },
+    { "name": "ans_upload", "description": "Upload a file to an open Ans assignment (after your confirmation)." },
+    { "name": "ans_submit", "description": "Submit an Ans assignment definitively (after your confirmation)." },
+    { "name": "bs_courses", "description": "Your Brightspace courses." },
+    { "name": "bs_content", "description": "A Brightspace course's modules, files and links." },
+    { "name": "bs_assignments", "description": "Brightspace dropbox folders with due dates, your submissions and feedback." },
+    { "name": "bs_grades", "description": "Your released Brightspace grades." },
+    { "name": "bs_announcements", "description": "Brightspace course announcements with attachments." },
+    { "name": "bs_calendar", "description": "Your Brightspace calendar events between two dates." },
+    { "name": "bs_download", "description": "Download a Brightspace file." },
+    { "name": "bs_submit", "description": "Hand a file in to a Brightspace dropbox folder (after your confirmation)." },
+    { "name": "schedule", "description": "Your timetable from mijn.windesheim.nl." },
+    { "name": "study_progress", "description": "Your ECTS progress from mijn.windesheim.nl." },
+    { "name": "official_results", "description": "Your official results (Osiris, via mijn.windesheim.nl)." },
+    { "name": "mijn_news", "description": "News, announcements and personal messages from mijn.windesheim.nl." },
+    { "name": "deadlines", "description": "Every deadline from Ans and Brightspace between two dates, merged." },
+    { "name": "whats_new", "description": "What is new since the last look, across all sources." },
+    { "name": "search", "description": "Search titles and file names across your courses." }
+  ],
+  "prompts_generated": true,
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"]
+  }
+}
