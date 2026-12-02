@@ -54,7 +54,7 @@ pub(crate) use ans_try;
 
 pub struct AnsClient<S: SecretStore + 'static> {
     manager: Arc<SessionManager<S>>,
-    /// The longest wait for the next chunk of a download ([`DOWNLOAD_IDLE`] unless a test
+    /// The longest wait for the next chunk of a download or upload ([`DOWNLOAD_IDLE`] unless a test
     /// shortens it).
     pub(crate) download_idle: Duration,
 }
@@ -85,9 +85,14 @@ pub(crate) async fn get(site: &Site, path: &str) -> Step<Page> {
 pub(crate) fn ans_url(site: &Site, path: &str) -> Result<Url, AnsError> {
     let ans = &site.endpoints().ans;
     match ans.join(path) {
-        Ok(url) if url.scheme() == ans.scheme() && same_site(&url, ans) => Ok(url),
+        Ok(url) if on_ans(&url, ans) => Ok(url),
         _ => Err(AnsError::ForeignLink(path.to_owned())),
     }
+}
+
+/// Same scheme, host and port.
+pub(crate) fn on_ans(url: &Url, ans: &Url) -> bool {
+    url.scheme() == ans.scheme() && same_site(url, ans)
 }
 
 /// Signed out → `SignedOut`; a page that is not on Ans → `ForeignLink`; 2xx → the page; 404 →
@@ -96,7 +101,7 @@ pub(crate) fn checked(site: &Site, page: Page) -> Step<Page> {
     if site.signed_out(&page) {
         return Err(SessionError::SignedOut);
     }
-    if !same_site(&page.url, &site.endpoints().ans) {
+    if !on_ans(&page.url, &site.endpoints().ans) {
         return Ok(Err(AnsError::ForeignLink(safe_url(&page.url))));
     }
     Ok(match page.status {
@@ -331,5 +336,22 @@ impl<S: SecretStore + 'static> AnsClient<S> {
             questions,
             files,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_landing_must_match_scheme_host_and_port() {
+        let ans: Url = "https://ans.app/".parse().unwrap();
+        assert!(on_ans(&"https://ans.app/x".parse().unwrap(), &ans));
+        assert!(!on_ans(&"http://ans.app/x".parse().unwrap(), &ans));
+        assert!(!on_ans(
+            &"https://ans.app.evil.example/".parse().unwrap(),
+            &ans
+        ));
+        assert!(!on_ans(&"https://ans.app:8443/".parse().unwrap(), &ans));
     }
 }

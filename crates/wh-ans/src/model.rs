@@ -382,8 +382,9 @@ pub struct UploadPlan {
     /// The name Ans will list.
     pub file_name: String,
     pub size_bytes: u64,
-    /// Modification time (Unix seconds): a file changed after the preview is not uploaded.
-    pub modified: u64,
+    /// Modification time (nanoseconds since the Unix epoch, as text): a file changed after the
+    /// preview is not uploaded.
+    pub modified: String,
     /// Files already on the uploads page.
     pub existing: Vec<Upload>,
 }

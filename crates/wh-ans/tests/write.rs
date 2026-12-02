@@ -177,6 +177,33 @@ async fn an_upload_goes_to_the_object_store_and_is_announced_to_ans() {
         "{key}"
     );
     assert_eq!(value("uuid").len(), 36);
+    let mut names: Vec<&str> = form.iter().map(|(k, _)| k.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "upload[assignment_id]",
+            "upload[bucket]",
+            "upload[file_name]",
+            "upload[file_size]",
+            "upload[file_content_type]",
+            "upload[key]",
+            "upload[result_id]",
+            "upload[type]",
+            "uuid",
+        ]
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+    );
+    let accept = notice[0].headers.get("accept").unwrap().to_str().unwrap();
+    assert!(
+        accept.starts_with("text/javascript, application/javascript")
+            && accept.ends_with("*/*; q=0.01"),
+        "{accept}"
+    );
     // the object store first, then Ans
     let all = server.received_requests().await.unwrap();
     let pos = |p: &str| {
@@ -332,9 +359,13 @@ async fn an_object_store_error_stops_before_ans_is_told() {
     let c = client(&server, dir.path());
     let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
     let err = c.upload(&plan).await.unwrap().result.unwrap_err();
+    let AnsError::Refused(ref m) = err else {
+        panic!("{err}")
+    };
+    assert!(m.contains("401") && m.contains("Invalid Signature"), "{m}");
     assert!(
-        matches!(err, AnsError::Upstream { status: 401, .. }),
-        "{err}"
+        m.contains("nothing was registered") && m.contains("safe"),
+        "{m}"
     );
     assert_eq!(requests(&server, "POST", "/uploads").await.len(), 0);
 }
@@ -471,4 +502,270 @@ async fn submit_refuses_when_the_files_changed_and_reports_an_unconfirmed_submit
     let plan = c.plan_submit(1947976).await.unwrap().result.unwrap();
     let err = c.submit(&plan).await.unwrap().result.unwrap_err();
     assert!(matches!(err, AnsError::Unconfirmed(_)), "{err}");
+}
+
+/// The preview and the upload's own read see `ok_reads` normal pages; later reads are signed out.
+async fn signed_out_after(server: &MockServer, ok_reads: u64, page: String) {
+    Mock::given(method("GET"))
+        .and(path("/routing/assignments/1947976"))
+        .respond_with(redirect(UPLOADS))
+        .up_to_n_times(ok_reads)
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/routing/assignments/1947976"))
+        .respond_with(redirect("/users/sign_in"))
+        .with_priority(2)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(UPLOADS))
+        .respond_with(common::html(page))
+        .mount(server)
+        .await;
+}
+
+fn unconfirmed(err: AnsError) -> String {
+    match err {
+        AnsError::Unconfirmed(m) => m,
+        other => panic!("not Unconfirmed: {other}"),
+    }
+}
+
+#[tokio::test]
+async fn a_sign_out_while_checking_an_upload_is_unconfirmed_not_run_it_again() {
+    let server = MockServer::start().await;
+    signed_out_after(&server, 2, fixture("uploads_open.html", &server.uri())).await;
+    mount_store_and_ans(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"x");
+    let c = client(&server, dir.path());
+    let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    let err = c.upload(&plan).await.unwrap().result.unwrap_err();
+    let m = unconfirmed(err);
+    assert!(
+        m.contains("object store") && m.contains("ans_result"),
+        "{m}"
+    );
+    assert_eq!(requests(&server, "POST", OBJECT).await.len(), 1);
+    assert_eq!(requests(&server, "POST", "/uploads").await.len(), 1);
+}
+
+#[tokio::test]
+async fn ans_failing_after_the_object_store_is_unconfirmed() {
+    for (name, response) in [
+        ("500", ResponseTemplate::new(500)),
+        (
+            "stall",
+            ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(3)),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let base = server.uri();
+        uploads_page(
+            &server,
+            fixture("uploads_open.html", &base),
+            2,
+            fixture("uploads_open.html", &base),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path(OBJECT))
+            .respond_with(ResponseTemplate::new(201))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/uploads"))
+            .respond_with(response)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = local_file(dir.path(), "verslag.pdf", b"x");
+        let c =
+            client(&server, dir.path()).with_download_idle(std::time::Duration::from_millis(300));
+        let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+        let err = c.upload(&plan).await.unwrap().result.unwrap_err();
+        let m = unconfirmed(err);
+        assert!(
+            m.contains("may or may not have registered") && m.contains("ans_result"),
+            "{name}: {m}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stalled_object_store_is_cut_off_and_nothing_is_announced() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    uploads_page(
+        &server,
+        fixture("uploads_open.html", &base),
+        2,
+        fixture("uploads_open.html", &base),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(OBJECT))
+        .respond_with(ResponseTemplate::new(201).set_delay(std::time::Duration::from_secs(5)))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"x");
+    let c = client(&server, dir.path()).with_download_idle(std::time::Duration::from_millis(300));
+    let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    let started = std::time::Instant::now();
+    let err = c.upload(&plan).await.unwrap().result.unwrap_err();
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    assert!(unconfirmed(err).contains("safe"));
+    assert_eq!(requests(&server, "POST", "/uploads").await.len(), 0);
+}
+
+#[tokio::test]
+async fn a_sign_out_while_checking_a_submit_is_unconfirmed() {
+    let server = MockServer::start().await;
+    signed_out_after(&server, 2, fixture("uploads_ready.html", &server.uri())).await;
+    Mock::given(method("POST"))
+        .and(path(READY))
+        .respond_with(redirect(UPLOADS))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = client(&server, dir.path());
+    let plan = c.plan_submit(1947976).await.unwrap().result.unwrap();
+    let err = c.submit(&plan).await.unwrap().result.unwrap_err();
+    let m = unconfirmed(err);
+    assert!(
+        m.contains("submit request was sent") && m.contains("ans_result"),
+        "{m}"
+    );
+    assert_eq!(requests(&server, "POST", READY).await.len(), 1);
+}
+
+#[tokio::test]
+async fn more_refusals_before_anything_is_sent() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "a.pdf", b"x");
+    let quoted = local_file(dir.path(), "a\"b.pdf", b"x");
+
+    // size limit
+    let small = fixture("uploads_open.html", &base)
+        .replace(r#"data-js-size-limit="1024""#, r#"data-js-size-limit="0""#);
+    uploads_page(&server, small.clone(), 1, small).await;
+    let c = client(&server, dir.path());
+    let err = c
+        .plan_upload(1947976, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains("at most 0 MiB")),
+        "{err}"
+    );
+    // a name multipart escaping would get wrong
+    let err = c
+        .plan_upload(1947976, &quoted)
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains("quote")),
+        "{err}"
+    );
+
+    // no upload form
+    let server2 = MockServer::start().await;
+    let none = fixture("uploads_open.html", &server2.uri()).replace(r#"data-js-dropzone="""#, "");
+    uploads_page(&server2, none.clone(), 1, none).await;
+    let err = client(&server2, dir.path())
+        .plan_upload(1947976, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains("no upload button")),
+        "{err}"
+    );
+
+    // a disabled submit button, with files
+    let server3 = MockServer::start().await;
+    let disabled = fixture("uploads_ready.html", &server3.uri()).replace(
+        r#"data-js-submit="""#,
+        r#"data-js-submit="" disabled="disabled""#,
+    );
+    uploads_page(&server3, disabled.clone(), 1, disabled).await;
+    let err = client(&server3, dir.path())
+        .plan_submit(1947976)
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains("disabled")),
+        "{err}"
+    );
+    for s in [&server, &server2, &server3] {
+        assert!(
+            s.received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|r| r.method.as_str() == "GET")
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_upload_plan_with_another_name_than_its_path_is_refused() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    uploads_page(
+        &server,
+        fixture("uploads_open.html", &base),
+        2,
+        fixture("uploads_open.html", &base),
+    )
+    .await;
+    mount_store_and_ans(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"x");
+    let c = client(&server, dir.path());
+    let mut plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    plan.file_name = "ander.pdf".into();
+    let err = c.upload(&plan).await.unwrap().result.unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains("ander.pdf")),
+        "{err}"
+    );
+    assert_eq!(requests(&server, "POST", OBJECT).await.len(), 0);
+}
+
+#[tokio::test]
+async fn a_same_size_change_with_a_new_modification_time_is_noticed() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    uploads_page(
+        &server,
+        fixture("uploads_open.html", &base),
+        2,
+        fixture("uploads_open.html", &base),
+    )
+    .await;
+    mount_store_and_ans(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"aaaa");
+    let c = client(&server, dir.path());
+    let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&file, b"bbbb").unwrap();
+    let err = c.upload(&plan).await.unwrap().result.unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains("changed")),
+        "{err}"
+    );
 }

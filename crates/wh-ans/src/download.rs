@@ -162,16 +162,22 @@ fn random_u64() -> u64 {
 }
 
 /// A new temporary file in `dir` for the download of `name`: `.<name>.part-<random>`, mode 0600.
-async fn create_part(dir: &Path, name: &str) -> std::io::Result<(tokio::fs::File, PathBuf)> {
+/// The guard exists before the file does, so a cancellation during the open cannot leak it.
+async fn create_part(dir: &Path, name: &str) -> std::io::Result<(tokio::fs::File, Partial)> {
     for _ in 0..100 {
         let part = dir.join(format!(".{name}.part-{:016x}", random_u64()));
+        let mut guard = Partial(Some(part.clone()));
         let mut options = tokio::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         options.mode(0o600);
         match options.open(&part).await {
-            Ok(file) => return Ok((file, part)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Ok(file) => return Ok((file, guard)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // not ours: never delete it
+                guard.0 = None;
+                continue;
+            }
             Err(e) => return Err(e),
         }
     }
@@ -192,7 +198,14 @@ fn publish(part: &Path, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
         } else {
             dir.join(format!("{stem} ({n}){ext}"))
         };
-        match std::fs::hard_link(part, &candidate) {
+        let linked = match std::fs::hard_link(part, &candidate) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                // no hard links here (some file systems): reserve the name, then move the file
+                publish_without_links(part, &candidate, |from, to| std::fs::rename(from, to))
+            }
+            other => other,
+        };
+        match linked {
             Ok(()) => return Ok(candidate),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -203,13 +216,38 @@ fn publish(part: &Path, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     )))
 }
 
+/// The fallback of [`publish`]: reserve `target` with `create_new` (an existing file is never
+/// touched: `AlreadyExists`), then `rename` the part over the empty placeholder; when that fails,
+/// copy the content into the placeholder and remove the part. The placeholder is removed again on
+/// any failure.
+fn publish_without_links(
+    part: &Path,
+    target: &Path,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    let moved = rename(part, target).or_else(|_| {
+        std::fs::copy(part, target)?;
+        std::fs::remove_file(part)
+    });
+    if moved.is_err() {
+        let _ = std::fs::remove_file(target);
+    }
+    moved
+}
+
 /// Removes the temporary file when dropped: after an error, and when the download future is
 /// dropped (cancelled). A published file has already been linked under its own name.
-struct Partial(PathBuf);
+struct Partial(Option<PathBuf>);
 
 impl Drop for Partial {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if let Some(path) = &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -224,14 +262,15 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                 Ok(url) => url,
                 Err(e) => return Ok(Err(e)),
             };
-            let mut resp = site
-                .http
-                .client()
-                .get(url)
-                .timeout(DOWNLOAD_TIMEOUT)
-                .send()
-                .await
-                .map_err(HttpError::from)?;
+            let request = site.http.client().get(url).timeout(DOWNLOAD_TIMEOUT);
+            let mut resp = match tokio::time::timeout(idle, request.send()).await {
+                Ok(resp) => resp.map_err(HttpError::from)?,
+                Err(_) => {
+                    return Ok(Err(AnsError::Io(format!(
+                        "upload {upload_id}: no answer for {idle:?}; the download was stopped"
+                    ))));
+                }
+            };
             let landed = Page {
                 url: resp.url().clone(),
                 status: resp.status().as_u16(),
@@ -278,11 +317,10 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                 Ok(dir) => dir,
                 Err(e) => return Ok(Err(io(e))),
             };
-            let (mut file, part) = match create_part(&dir, &file_name).await {
+            let (mut file, partial) = match create_part(&dir, &file_name).await {
                 Ok(created) => created,
                 Err(e) => return Ok(Err(io(e))),
             };
-            let partial = Partial(part);
             let mut size = 0u64;
             let copied: Result<(), Result<SessionError, AnsError>> = async {
                 loop {
@@ -311,7 +349,11 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                 };
             }
             drop(file);
-            let path = match publish(&partial.0, &dir, &file_name) {
+            let path = match publish(
+                partial.0.as_deref().unwrap_or(Path::new("")),
+                &dir,
+                &file_name,
+            ) {
                 Ok(path) => path,
                 Err(e) => return Ok(Err(io(e))),
             };
@@ -424,5 +466,49 @@ mod tests {
             names,
             ["x.pdf", "x (1).pdf", "x (2).pdf", "noext", "noext (1)"]
         );
+    }
+
+    #[test]
+    fn the_fallback_moves_the_part_to_a_reserved_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join(".part");
+        std::fs::write(&part, b"data").unwrap();
+        let target = dir.path().join("x.pdf");
+        publish_without_links(&part, &target, |a, b| std::fs::rename(a, b)).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"data");
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn the_fallback_never_touches_an_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join(".part");
+        std::fs::write(&part, b"new").unwrap();
+        let target = dir.path().join("x.pdf");
+        std::fs::write(&target, b"mine").unwrap();
+        let err = publish_without_links(&part, &target, |a, b| std::fs::rename(a, b)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&target).unwrap(), b"mine");
+        assert!(part.exists());
+    }
+
+    #[test]
+    fn the_fallback_copies_when_the_rename_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join(".part");
+        std::fs::write(&part, b"data").unwrap();
+        let target = dir.path().join("x.pdf");
+        publish_without_links(&part, &target, |_, _| Err(std::io::Error::other("no"))).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"data");
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn the_fallback_cleans_up_when_everything_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join(".missing");
+        let target = dir.path().join("x.pdf");
+        publish_without_links(&part, &target, |_, _| Err(std::io::Error::other("no"))).unwrap_err();
+        assert!(!target.exists());
     }
 }

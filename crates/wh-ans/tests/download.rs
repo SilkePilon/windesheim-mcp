@@ -245,3 +245,21 @@ async fn a_relative_directory_gives_an_absolute_path() {
     assert!(ok, "{}", d.path);
     assert_eq!(got.file_name().unwrap(), "werkstuk-voorbeeld.pdf");
 }
+
+#[tokio::test]
+async fn a_download_that_gets_no_answer_ends_after_the_idle_timeout() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/uploads/30000001/download"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+        .mount(&server)
+        .await;
+    let state = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let c = client(&server, state.path()).with_download_idle(Duration::from_millis(300));
+    let started = Instant::now();
+    let out = c.download(30000001, target.path()).await.unwrap().result;
+    assert!(matches!(out, Err(AnsError::Io(_))), "{out:?}");
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert_eq!(entries(target.path()), 0);
+}

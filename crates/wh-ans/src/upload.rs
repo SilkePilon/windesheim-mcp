@@ -18,13 +18,18 @@
 //! [`SessionManager::with_session_once`]: wh_session::SessionManager::with_session_once
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::multipart::{Form, Part};
+use tokio::io::{AsyncRead, ReadBuf};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 use url::Url;
-use wh_http::{HttpError, Page, safe_url};
+use wh_http::{HttpError, Page};
 use wh_session::{Renewal, SecretStore, SessionError, Site};
 
 use crate::client::{AnsClient, Answer, Outcome, Step, ans_try, ans_url, checked, get};
@@ -78,8 +83,9 @@ fn uuid_v4() -> String {
     )
 }
 
-/// The local file: absolute path, name, size and modification time (Unix seconds).
-fn local_file(path: &Path) -> Result<(PathBuf, String, u64, u64), AnsError> {
+/// The local file: absolute path, name, size and modification time (nanoseconds since the Unix
+/// epoch, as text: JSON numbers lose precision above 2^53).
+fn local_file(path: &Path) -> Result<(PathBuf, String, u64, String), AnsError> {
     let abs = std::fs::canonicalize(path)
         .map_err(|e| AnsError::Refused(format!("cannot read {}: {e}", path.display())))?;
     let meta = std::fs::metadata(&abs)
@@ -98,8 +104,100 @@ fn local_file(path: &Path) -> Result<(PathBuf, String, u64, u64), AnsError> {
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    Ok((abs, name, meta.len(), modified))
+        .map_or(0, |d| d.as_nanos());
+    Ok((abs, name, meta.len(), modified.to_string()))
+}
+
+/// Reports the time of every read, so a stalled transfer can be told from a slow one.
+struct Progress {
+    inner: tokio::fs::File,
+    start: Instant,
+    last: Arc<AtomicU64>,
+}
+
+impl AsyncRead for Progress {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let r = Pin::new(&mut this.inner).poll_read(cx, buf);
+        if r.is_ready() {
+            this.last
+                .store(this.start.elapsed().as_millis() as u64, Ordering::Relaxed);
+        }
+        r
+    }
+}
+
+/// `request`, abandoned when the body was not read and no answer came for `idle`.
+async fn send_idle(
+    request: reqwest::RequestBuilder,
+    idle: Duration,
+    start: Instant,
+    last: &AtomicU64,
+) -> Result<reqwest::Response, String> {
+    let send = request.send();
+    tokio::pin!(send);
+    let tick = (idle / 4).max(Duration::from_millis(10));
+    loop {
+        tokio::select! {
+            r = &mut send => return r.map_err(|e| HttpError::from(e).to_string()),
+            () = tokio::time::sleep(tick) => {
+                let quiet = (start.elapsed().as_millis() as u64).saturating_sub(last.load(Ordering::Relaxed));
+                if u128::from(quiet) >= idle.as_millis() {
+                    return Err(format!("no progress for {idle:?}"));
+                }
+            }
+        }
+    }
+}
+
+/// `fut` with a limit on the wait.
+async fn timed<T>(
+    idle: Duration,
+    fut: impl Future<Output = Result<T, SessionError>>,
+) -> Result<T, SessionError> {
+    match tokio::time::timeout(idle, fut).await {
+        Ok(r) => r,
+        Err(_) => Err(SessionError::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("no answer for {idle:?}"),
+        ))),
+    }
+}
+
+/// What is left of a short error body of the object store: one line, at most 200 characters.
+fn short_body(body: &str) -> String {
+    let one: String = body
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out: String = one.chars().take(200).collect();
+    if one.chars().count() > 200 {
+        out.push('…');
+    }
+    out
+}
+
+const AFTER_STORE: &str = "the file is in the object store, but Ans may or may not have registered it; check `ans_result` before uploading again";
+const AFTER_SUBMIT: &str = "the submit request was sent but could not be confirmed; check `ans_result` before trying again";
+
+/// After the first write request of an action nothing may be reported as "run it again": every
+/// failure of a later step (also a sign-out) becomes [`AnsError::Unconfirmed`] naming `what`.
+fn after_write<T>(step: Step<T>, what: &str) -> Step<T> {
+    let cause = match step {
+        Ok(Ok(v)) => return Ok(Ok(v)),
+        Ok(Err(AnsError::Unconfirmed(m))) => return Ok(Err(AnsError::Unconfirmed(m))),
+        Ok(Err(e)) => e.to_string(),
+        Err(SessionError::SignedOut) => "Ans ended the session".to_owned(),
+        Err(e) => e.to_string(),
+    };
+    Ok(Err(AnsError::Unconfirmed(format!("{what}: {cause}"))))
 }
 
 /// The page's upload form, when an upload of `name` (`size` bytes) is possible.
@@ -113,6 +211,11 @@ fn upload_form<'p>(page: &'p UploadsPage, name: &str, size: u64) -> Result<&'p D
     let dz = page.dropzone.as_ref().ok_or_else(|| {
         AnsError::Refused(format!("Ans shows no upload button for \"{}\"", page.title))
     })?;
+    if name.contains(['"', '\\', '\r', '\n']) {
+        return Err(AnsError::Refused(format!(
+            "the file name {name:?} contains a quote, backslash or line break; rename the file first"
+        )));
+    }
     let ext = name.rfind('.').map(|i| name[i..].to_lowercase());
     if let Some(ext) = ext.filter(|e| dz.blocked_extensions.contains(e)) {
         return Err(AnsError::Refused(format!(
@@ -186,7 +289,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                 });
             }
         };
-        let (abs, name) = (&abs, &name);
+        let (abs, name, modified) = (&abs, &name, &modified);
         self.read(move |site| async move {
             let page = ans_try!(self.uploads_page(&site, assignment_id).await?);
             ans_try!(upload_form(&page, name, size));
@@ -196,7 +299,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                 path: abs.to_string_lossy().into_owned(),
                 file_name: name.clone(),
                 size_bytes: size,
-                modified,
+                modified: modified.clone(),
                 existing: page.uploads,
             }))
         })
@@ -206,20 +309,24 @@ impl<S: SecretStore + 'static> AnsClient<S> {
     /// Upload the file of `plan` (once; see the module docs). The file must be unchanged since
     /// the preview.
     pub async fn upload(&self, plan: &UploadPlan) -> Outcome<UploadDone> {
+        let idle = self.download_idle;
         self.write(move |site| async move {
             let page = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
-            let dz = ans_try!(upload_form(&page, &plan.file_name, plan.size_bytes));
-            match local_file(Path::new(&plan.path)) {
-                Ok((_, _, size, modified))
-                    if size == plan.size_bytes && modified == plan.modified => {}
-                Ok(_) => {
-                    return Ok(Err(AnsError::Refused(format!(
-                        "{} changed since the preview; nothing was uploaded",
-                        plan.path
-                    ))));
-                }
-                Err(e) => return Ok(Err(e)),
+            // the file is described by the path, not by what the plan claims
+            let (_, name, size, modified) = ans_try!(local_file(Path::new(&plan.path)));
+            if name != plan.file_name {
+                return Ok(Err(AnsError::Refused(format!(
+                    "{} is called {name} now, not {}; nothing was uploaded",
+                    plan.path, plan.file_name
+                ))));
             }
+            if size != plan.size_bytes || modified != plan.modified {
+                return Ok(Err(AnsError::Refused(format!(
+                    "{} changed since the preview; nothing was uploaded",
+                    plan.path
+                ))));
+            }
+            let dz = ans_try!(upload_form(&page, &name, size));
             // the parser requires the token with an upload form
             let csrf = page
                 .csrf_token
@@ -230,7 +337,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
             let millis = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
-            let object_name = object_file_name(&plan.file_name, dz.with_timestamp, millis);
+            let object_name = object_file_name(&name, dz.with_timestamp, millis);
             let Some(key) = object_key(&dz.action, &bucket, &object_name) else {
                 return Ok(Err(AnsError::SiteChanged {
                     page: "uploads",
@@ -239,15 +346,22 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                     dump: None,
                 }));
             };
-            let mime = mime_guess::from_path(&plan.path).first_raw().unwrap_or("");
+            let mime = mime_guess::from_path(&name).first_raw().unwrap_or("");
 
-            // 2. the object store
+            // 2. the object store (the first write)
             let file = match tokio::fs::File::open(&plan.path).await {
                 Ok(f) => f,
                 Err(e) => return Ok(Err(AnsError::Io(format!("{}: {e}", plan.path)))),
             };
-            let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file));
-            let part = Part::stream_with_length(body, plan.size_bytes)
+            let start = Instant::now();
+            let last = Arc::new(AtomicU64::new(0));
+            let reader = Progress {
+                inner: file,
+                start,
+                last: last.clone(),
+            };
+            let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(reader));
+            let part = Part::stream_with_length(body, size)
                 .file_name(object_name.clone())
                 .mime_str(if mime.is_empty() {
                     "application/octet-stream"
@@ -260,69 +374,89 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                 form = form.text(name.clone(), value.0.clone());
             }
             let form = form.part("file", part);
-            let stored = site
+            let request = site
                 .http
                 .client()
                 .post(&dz.action)
                 .multipart(form)
-                .timeout(UPLOAD_TIMEOUT)
-                .send()
-                .await
-                .map_err(HttpError::from)?;
+                .timeout(UPLOAD_TIMEOUT);
+            let stored = match send_idle(request, idle, start, &last).await {
+                Ok(r) => r,
+                Err(e) => {
+                    return Ok(Err(AnsError::Unconfirmed(format!(
+                        "the upload to the object store failed ({e}); nothing was registered with \
+                         Ans, so trying again is safe"
+                    ))));
+                }
+            };
             if !stored.status().is_success() {
-                return Ok(Err(AnsError::Upstream {
-                    status: stored.status().as_u16(),
-                    url: safe_url(stored.url()),
-                }));
+                let status = stored.status().as_u16();
+                let text = tokio::time::timeout(idle, stored.text())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|b| short_body(&b))
+                    .unwrap_or_default();
+                return Ok(Err(AnsError::Refused(format!(
+                    "the object store refused the file (HTTP {status}{}{text}); nothing was \
+                     registered with Ans, so trying again is safe",
+                    if text.is_empty() { "" } else { ": " }
+                ))));
             }
 
-            // 3. tell Ans
-            let mut fields: Vec<(String, String)> = dz
-                .params
-                .iter()
-                .map(|(k, v)| (format!("upload[{k}]"), v.clone()))
-                .collect();
-            fields.extend([
-                ("upload[bucket]".to_owned(), bucket),
-                ("upload[file_name]".to_owned(), plan.file_name.clone()),
-                ("upload[key]".to_owned(), key),
-                ("upload[file_size]".to_owned(), plan.size_bytes.to_string()),
-                ("upload[file_content_type]".to_owned(), mime.to_owned()),
-                ("uuid".to_owned(), uuid_v4()),
-            ]);
-            let target = ans_try!(ans_url(
-                &site,
-                dz.upload_url.as_deref().unwrap_or("/uploads")
-            ));
-            let resp = site
-                .http
-                .client()
-                .post(target)
-                .header("X-CSRF-Token", csrf)
-                .header("X-Requested-With", "XMLHttpRequest")
-                .header("Accept", ACCEPT_SCRIPT)
-                .form(&fields)
-                .send()
-                .await
-                .map_err(HttpError::from)?;
-            ans_try!(checked(&site, into_page(resp).await?)?);
+            // 3 and 4: from here on the outcome is only ever "unconfirmed" or done
+            let rest = async {
+                let mut fields: Vec<(String, String)> = dz
+                    .params
+                    .iter()
+                    .map(|(k, v)| (format!("upload[{k}]"), v.clone()))
+                    .collect();
+                fields.extend([
+                    ("upload[bucket]".to_owned(), bucket),
+                    ("upload[file_name]".to_owned(), name.clone()),
+                    ("upload[key]".to_owned(), key),
+                    ("upload[file_size]".to_owned(), size.to_string()),
+                    ("upload[file_content_type]".to_owned(), mime.to_owned()),
+                    ("uuid".to_owned(), uuid_v4()),
+                ]);
+                let target = ans_try!(ans_url(
+                    &site,
+                    dz.upload_url.as_deref().unwrap_or("/uploads")
+                ));
+                let sent = site
+                    .http
+                    .client()
+                    .post(target)
+                    .header("X-CSRF-Token", csrf)
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .header("Accept", ACCEPT_SCRIPT)
+                    .form(&fields)
+                    .send();
+                let resp = timed(idle, async {
+                    sent.await.map_err(|e| HttpError::from(e).into())
+                })
+                .await?;
+                let answer = timed(idle, into_page(resp)).await?;
+                ans_try!(checked(&site, answer)?);
 
-            // 4. listed?
-            let after = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
-            let new = after.uploads.iter().find(|u| {
-                u.name == plan.file_name && !page.uploads.iter().any(|p| p.upload_id == u.upload_id)
-            });
-            Ok(match new {
-                Some(upload) => Ok(UploadDone {
-                    upload: upload.clone(),
-                    uploads: after.uploads.clone(),
-                }),
-                None => Err(AnsError::Unconfirmed(format!(
-                    "the object store and Ans accepted {}, but Ans does not list it; check with \
-                     `ans_result`",
-                    plan.file_name
-                ))),
-            })
+                let after = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
+                let new = after.uploads.iter().find(|u| {
+                    u.name == name && !page.uploads.iter().any(|p| p.upload_id == u.upload_id)
+                });
+                Ok(match new {
+                    Some(upload) => Ok(UploadDone {
+                        upload: upload.clone(),
+                        uploads: after.uploads.clone(),
+                    }),
+                    None => Err(AnsError::Unconfirmed(format!(
+                        "the file is in the object store and Ans answered the notice, but its \
+                         uploads page does not list {name}; check `ans_result` before uploading \
+                         again"
+                    ))),
+                })
+            }
+            .await;
+            after_write(rest, AFTER_STORE)
         })
         .await
     }
@@ -344,6 +478,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
     /// Submit the assignment of `plan` (once; definitive in Ans). The files on Ans must be
     /// exactly those of the preview.
     pub async fn submit(&self, plan: &SubmitPlan) -> Outcome<SubmitDone> {
+        let idle = self.download_idle;
         self.write(move |site| async move {
             let page = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
             let ready = ans_try!(submit_form(&page));
@@ -358,23 +493,34 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                 )));
             }
             let target = ans_try!(ans_url(&site, &ready.action));
-            let fields = [("authenticity_token".to_owned(), ready.token.0.clone())];
-            let answer = site.http.post_form(&target, &fields).await?;
-            ans_try!(checked(&site, answer)?);
-            let after = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
-            Ok(if after.state == UploadState::Submitted {
-                Ok(SubmitDone {
-                    assignment_id: plan.assignment_id,
-                    title: after.title,
-                    uploads: after.uploads,
+            let token = ready.token.0.clone();
+            let rest = async {
+                let fields = [("authenticity_token".to_owned(), token)];
+                let answer = timed(idle, async {
+                    site.http
+                        .post_form(&target, &fields)
+                        .await
+                        .map_err(SessionError::from)
                 })
-            } else {
-                Err(AnsError::Unconfirmed(format!(
-                    "Ans accepted the request, but does not show \"{}\" as submitted; check with \
-                     `ans_result`",
-                    plan.title
-                )))
-            })
+                .await?;
+                ans_try!(checked(&site, answer)?);
+                let after = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
+                Ok(if after.state == UploadState::Submitted {
+                    Ok(SubmitDone {
+                        assignment_id: plan.assignment_id,
+                        title: after.title,
+                        uploads: after.uploads,
+                    })
+                } else {
+                    Err(AnsError::Unconfirmed(format!(
+                        "the submit request was answered, but Ans' page does not show \"{}\" as \
+                         submitted; check `ans_result` before trying again",
+                        plan.title
+                    )))
+                })
+            }
+            .await;
+            after_write(rest, AFTER_SUBMIT)
         })
         .await
     }
