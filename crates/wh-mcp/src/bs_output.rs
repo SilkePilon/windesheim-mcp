@@ -245,10 +245,17 @@ pub fn bs_submit_summary(plan: &SubmitPlan) -> String {
     if plan.group {
         s.push_str(" This is a group folder: the submission counts for the whole group.");
     }
+    // every earlier submission, also one without files (a text-only one)
     let earlier: Vec<String> = plan
         .earlier
         .iter()
-        .flat_map(|e| e.files.iter().map(|f| quoted(&f.name)))
+        .flat_map(|e| {
+            if e.files.is_empty() {
+                vec!["a text-only submission".to_owned()]
+            } else {
+                e.files.iter().map(|f| quoted(&f.name)).collect()
+            }
+        })
         .collect();
     match (plan.rule, earlier.is_empty()) {
         (Some(SubmissionRule::Overwrite), false) => s.push_str(&format!(
@@ -258,11 +265,22 @@ pub fn bs_submit_summary(plan: &SubmitPlan) -> String {
         (Some(SubmissionRule::OnlyOne), _) => {
             s.push_str(" The folder takes only one submission: this is the final one.")
         }
-        (_, false) => s.push_str(&format!(
+        (Some(SubmissionRule::KeepAll), false) => s.push_str(&format!(
             " Earlier submissions stay ({}).",
             earlier.join(", ")
         )),
-        (_, true) => {}
+        (Some(SubmissionRule::Overwrite | SubmissionRule::KeepAll), true) => {}
+        (None | Some(SubmissionRule::Unknown), _) => {
+            s.push_str(" Brightspace didn't say whether earlier submissions stay or are replaced");
+            if earlier.is_empty() {
+                s.push('.');
+            } else {
+                s.push_str(&format!(
+                    "; there already are earlier ones ({}).",
+                    earlier.join(", ")
+                ));
+            }
+        }
     }
     if let Some(note) = &plan.note {
         s.push(' ');
@@ -324,6 +342,21 @@ mod tests {
         let s = bs_submit_summary(&plan(Some(SubmissionRule::KeepAll), &["oud.pdf"]));
         assert!(
             s.contains(r#"Earlier submissions stay ("oud.pdf")."#),
+            "{s}"
+        );
+        let s = bs_submit_summary(&plan(None, &["oud.pdf"]));
+        assert!(
+            s.contains(r#"didn't say whether earlier submissions stay or are replaced; there already are earlier ones ("oud.pdf")."#),
+            "{s}"
+        );
+        let s = bs_submit_summary(&plan(Some(SubmissionRule::Unknown), &[]));
+        assert!(s.contains("didn't say whether"), "{s}");
+        // a text-only earlier submission counts too
+        let mut text_only = plan(Some(SubmissionRule::Overwrite), &["x"]);
+        text_only.earlier[0].files.clear();
+        let s = bs_submit_summary(&text_only);
+        assert!(
+            s.contains("This replaces the earlier submission (a text-only submission)."),
             "{s}"
         );
         let s = bs_submit_summary(&plan(Some(SubmissionRule::OnlyOne), &[]));

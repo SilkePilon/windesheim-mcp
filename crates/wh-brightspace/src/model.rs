@@ -275,13 +275,16 @@ impl SubmitPlan {
         let mut earlier: Vec<u64> = self.earlier.iter().map(|s| s.id).collect();
         earlier.sort_unstable();
         format!(
-            "bs_submit\n{}\n{}\n{}\n{}\n{}\n{}\n{earlier:?}",
+            "bs_submit\n{}\n{}\n{}\n{}\n{}\n{}\n{earlier:?}\n{:?}\n{}\n{}",
             self.course_id,
             self.folder_id,
             self.path,
             self.size_bytes,
             self.modified,
-            self.file_id.as_deref().unwrap_or("-")
+            self.file_id.as_deref().unwrap_or("-"),
+            self.rule,
+            self.group,
+            self.past_due
         )
     }
 }

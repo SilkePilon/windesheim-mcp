@@ -29,12 +29,12 @@ use wh_http::{Page, clock, safe_url};
 use wh_session::{SecretStore, SessionError, Site};
 
 use crate::client::{
-    BsClient, LE, Outcome, Step, bs_try, bs_url, enrolled, failed, folders, get_json, mine, one,
+    BsClient, LE, LP, Outcome, Step, bs_try, bs_url, enrolled, failed, folders, get_page, mine, one,
 };
 use crate::error::BsError;
 use crate::model::{Phase, SubmissionOut, SubmissionRule, SubmitDone, SubmitPlan};
 use crate::parse;
-use crate::valence::{DropboxFolder, EntityDropbox, XsrfTokens};
+use crate::valence::{DropboxFolder, EntityDropbox, WhoAmI, XsrfTokens};
 
 /// A large file over a slow connection.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(3600);
@@ -82,6 +82,12 @@ pub fn submittable(
         return Err(BsError::Refused(format!(
             "{title:?} takes no file submissions in Brightspace (submission type {})",
             parse::submission_type(folder.submission_type)
+        )));
+    }
+    if folder.dropbox_type == 1 {
+        return Err(BsError::Refused(format!(
+            "{title:?} is a group folder: group submissions are not supported yet; nothing was \
+             submitted"
         )));
     }
     match parse::phase(folder, now) {
@@ -206,6 +212,21 @@ fn after_post<T>(step: Step<T>) -> Step<T> {
     Ok(Err(BsError::Unconfirmed(format!("{AFTER_POST}: {cause}"))))
 }
 
+/// Whether both lists name the same submissions (in any order).
+fn same_ids(a: &[SubmissionOut], b: &[SubmissionOut]) -> bool {
+    let ids = |s: &[SubmissionOut]| {
+        let mut ids: Vec<u64> = s.iter().map(|s| s.id).collect();
+        ids.sort_unstable();
+        ids
+    };
+    ids(a) == ids(b)
+}
+
+/// A token that can be a header value (visible ASCII only).
+fn usable_token(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|b| (0x20..0x7f).contains(&b))
+}
+
 /// The folder `folder_id` of course `course`.
 async fn folder(site: &Site, course: u64, folder_id: u64) -> Step<DropboxFolder> {
     let all = bs_try!(folders(site, course).await?);
@@ -282,17 +303,41 @@ impl<S: SecretStore + 'static> BsClient<S> {
             let before = bs_try!(mine(&site, course, folder_id).await?);
             bs_try!(submittable(&f, &before, &local.name, now));
             let earlier = submissions(course, &plan.course, &f, &before, now, &site);
-            let ids = |s: &[SubmissionOut]| s.iter().map(|s| s.id).collect::<Vec<_>>();
-            if ids(&earlier) != ids(&plan.earlier) {
+            if !same_ids(&earlier, &plan.earlier) {
                 return Ok(Err(BsError::Refused(
                     "the submissions in this folder changed since the preview; nothing was \
                      submitted"
                         .into(),
                 )));
             }
-            // 2. the XSRF token
-            let tokens: XsrfTokens =
-                bs_try!(get_json(&site, "/d2l/lp/auth/xsrf-tokens", "xsrf token").await?);
+            // the deadline, the rule and the group flag are what the student confirmed
+            let past_due = f
+                .due_date
+                .as_deref()
+                .and_then(clock::unix_from_utc)
+                .is_some_and(|d| now > d);
+            if past_due != plan.past_due
+                || parse::rule(f.submissions_rule) != plan.rule
+                || (f.dropbox_type == 1) != plan.group
+            {
+                return Ok(Err(BsError::Refused(
+                    "the folder's due date, submission rule or group setting changed since the \
+                     preview; ask for a new preview; nothing was submitted"
+                        .into(),
+                )));
+            }
+            // 2. the XSRF token (never put in an error: the answer may hold anything)
+            let page = bs_try!(get_page(&site, "/d2l/lp/auth/xsrf-tokens").await?);
+            let token = match serde_json::from_str::<XsrfTokens>(&page.body) {
+                Ok(t) if usable_token(&t.referrer_token) => t.referrer_token,
+                _ => {
+                    return Ok(Err(BsError::SiteChanged {
+                        what: "xsrf token",
+                        detail: "no usable referrerToken".into(),
+                        url: safe_url(&page.url),
+                    }));
+                }
+            };
             let target = bs_try!(bs_url(
                 &site,
                 &format!(
@@ -310,7 +355,7 @@ impl<S: SecretStore + 'static> BsClient<S> {
             let b = boundary();
             let (head, tail) = envelope(&b, &local.name, mime);
             let length = head.len() as u64 + local.size + tail.len() as u64;
-            let reader = Cursor::new(head).chain(file).chain(Cursor::new(tail));
+            let reader = Cursor::new(head).chain(file.take(local.size)).chain(Cursor::new(tail));
             let (body, progress) = progress_reader(reader);
             let request = site
                 .http
@@ -318,7 +363,7 @@ impl<S: SecretStore + 'static> BsClient<S> {
                 .post(target)
                 .header("Content-Type", format!("multipart/mixed; boundary={b}"))
                 .header("Content-Length", length)
-                .header("X-Csrf-Token", tokens.referrer_token)
+                .header("X-Csrf-Token", token)
                 .body(body)
                 .timeout(UPLOAD_TIMEOUT);
             // 3. from here on the outcome is "refused", "unconfirmed" or done
@@ -340,7 +385,27 @@ impl<S: SecretStore + 'static> BsClient<S> {
                 }
                 match status {
                     200..=299 => {}
-                    400 | 403 | 404 | 405 | 413 => {
+                    403 => {
+                        // Brightspace's refusal, unless the session is gone
+                        let me_url = bs_try!(bs_url(&site, &format!("/d2l/api/lp/{LP}/users/whoami")));
+                        let me = site.http.get(&me_url).await?;
+                        let works = me.status == 200
+                            && site.on_origin(&me.url)
+                            && parse::json::<WhoAmI>("whoami", &me.body).is_ok();
+                        if !works {
+                            return Ok(Err(BsError::Unconfirmed(format!(
+                                "{AFTER_POST}: Brightspace answered HTTP 403 and the session no \
+                                 longer works; log in again first"
+                            ))));
+                        }
+                        let why = short_body(&answer.body);
+                        return Ok(Err(BsError::Refused(format!(
+                            "Brightspace refused the submission (HTTP 403{}{why}); nothing \
+                             was submitted",
+                            if why.is_empty() { "" } else { ": " }
+                        ))));
+                    }
+                    400 | 404 | 405 | 413 => {
                         let why = short_body(&answer.body);
                         return Ok(Err(BsError::Refused(format!(
                             "Brightspace refused the submission (HTTP {status}{}{why}); nothing \
@@ -396,6 +461,20 @@ mod tests {
         );
         assert_eq!(String::from_utf8(tail).unwrap(), "\r\n--B--\r\n");
         assert_ne!(boundary(), boundary());
+    }
+
+    #[test]
+    fn submissions_are_compared_without_their_order() {
+        let s = |id| SubmissionOut {
+            id,
+            submitted_at: None,
+            late: false,
+            comment: None,
+            files: Vec::new(),
+        };
+        assert!(same_ids(&[s(2), s(1)], &[s(1), s(2)]));
+        assert!(!same_ids(&[s(1)], &[s(1), s(2)]));
+        assert!(usable_token("abc-DEF_1") && !usable_token("a\nb") && !usable_token(""));
     }
 
     #[test]

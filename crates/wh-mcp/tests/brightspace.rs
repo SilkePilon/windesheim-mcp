@@ -98,23 +98,28 @@ pub fn opts_codes() -> (ServerOptions, Codes) {
 }
 
 async fn connect(manager: Result<Manager, String>) -> RunningService<RoleClient, ()> {
-    connect_with(manager, opts_codes().0).await
+    connect_with(manager, opts_codes().0, ()).await
 }
 
-async fn connect_with(
+async fn connect_with<H: rmcp::ClientHandler>(
     manager: Result<Manager, String>,
     opts: ServerOptions,
-) -> RunningService<RoleClient, ()> {
+    handler: H,
+) -> RunningService<RoleClient, H> {
     let (server_io, client_io) = tokio::io::duplex(256 * 1024);
     let server = WhServer::new(manager, opts);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.unwrap();
         let _ = running.waiting().await;
     });
-    ().serve(client_io).await.unwrap()
+    handler.serve(client_io).await.unwrap()
 }
 
-async fn call(client: &RunningService<RoleClient, ()>, tool: &str, args: Value) -> CallToolResult {
+async fn call<H: rmcp::ClientHandler>(
+    client: &RunningService<RoleClient, H>,
+    tool: &str,
+    args: Value,
+) -> CallToolResult {
     let mut params = CallToolRequestParams::new(tool.to_owned());
     if let Value::Object(map) = args {
         params = params.with_arguments(map);
@@ -430,7 +435,7 @@ async fn without_forms_a_code_on_the_students_screen_confirms_the_submission() {
     let file = work.path().join("verslag.pdf");
     std::fs::write(&file, b"%PDF synthetic").unwrap();
     let (opts, codes) = opts_codes();
-    let client = connect_with(manager(&server, dir.path()), opts).await;
+    let client = connect_with(manager(&server, dir.path()), opts, ()).await;
     let args = json!({ "course": "202642", "folder": 179673, "path": file.to_string_lossy() });
 
     let out = structured(&call(&client, "bs_submit", args.clone()).await).clone();
@@ -485,6 +490,216 @@ async fn a_submission_needs_an_absolute_path_outside_the_servers_own_directories
             &client,
             "bs_submit",
             json!({ "course": "202642", "folder": 179673, "path": own.to_string_lossy() }),
+        )
+        .await,
+    );
+    assert!(text.contains("own directory"), "{text}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+    client.cancel().await.unwrap();
+}
+
+/// A client with form elicitation that answers the confirmation form.
+#[derive(Clone)]
+struct FormClient(Option<bool>);
+
+impl rmcp::ClientHandler for FormClient {
+    fn get_info(&self) -> rmcp::model::ClientConfig {
+        rmcp::model::InitializeRequestParams::new(
+            rmcp::model::ClientCapabilities::builder()
+                .enable_elicitation()
+                .build(),
+            rmcp::model::Implementation::new("form-client", "0.0.0"),
+        )
+        .with_protocol_version(rmcp::model::ProtocolVersion::V_2025_11_25)
+    }
+
+    async fn create_elicitation(
+        &self,
+        _request: rmcp::model::ElicitRequestParams,
+        _context: rmcp::service::RequestContext<RoleClient>,
+    ) -> Result<rmcp::model::ElicitResult, rmcp::ErrorData> {
+        use rmcp::model::{ElicitResult, ElicitationAction};
+        Ok(match self.0 {
+            Some(confirm) => ElicitResult::new(ElicitationAction::Accept)
+                .with_content(json!({ "confirm": confirm })),
+            None => ElicitResult::new(ElicitationAction::Decline),
+        })
+    }
+}
+
+/// A file outside the server's directories; the args to submit it.
+fn submit_args(work: &std::path::Path, name: &str) -> (std::path::PathBuf, Value) {
+    let file = work.join(name);
+    std::fs::write(&file, format!("%PDF synthetic {name}")).unwrap();
+    let args = json!({ "course": "202642", "folder": 179673, "path": file.to_string_lossy() });
+    (file, args)
+}
+
+#[tokio::test]
+async fn a_confirmed_form_submits_once() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    // empty for the preview and the check before the POST
+    accepting_folder(&server, 2).await;
+    let (dir, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (opts, codes) = opts_codes();
+    let client = connect_with(manager(&server, dir.path()), opts, FormClient(Some(true))).await;
+    let (_, args) = submit_args(work.path(), "verslag.pdf");
+    let out = structured(&call(&client, "bs_submit", args).await).clone();
+    assert_eq!(out["state"], "done", "{out}");
+    assert!(codes.lock().unwrap().is_empty());
+    assert_eq!(posts(&server).await, 1);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_declined_or_unticked_form_submits_nothing() {
+    for answer in [None, Some(false)] {
+        let server = MockServer::start().await;
+        enrolled(&server).await;
+        accepting_folder(&server, 10).await;
+        let (dir, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (opts, codes) = opts_codes();
+        let client = connect_with(manager(&server, dir.path()), opts, FormClient(answer)).await;
+        let (_, args) = submit_args(work.path(), "verslag.pdf");
+        let out = structured(&call(&client, "bs_submit", args).await).clone();
+        assert_eq!(out["state"], "cancelled", "{out}");
+        assert!(codes.lock().unwrap().is_empty());
+        assert_eq!(posts(&server).await, 0);
+        client.cancel().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_reused_or_mismatched_code_submits_nothing() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    accepting_folder(&server, 100).await;
+    let (dir, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (opts, codes) = opts_codes();
+    let client = connect_with(manager(&server, dir.path()), opts, ()).await;
+    let (_, args) = submit_args(work.path(), "verslag.pdf");
+    let (_, other) = submit_args(work.path(), "ander.pdf");
+    let code = || codes.lock().unwrap().last().unwrap().code.clone();
+
+    // a code for another file
+    call(&client, "bs_submit", args.clone()).await;
+    let mut wrong = other.clone();
+    wrong["confirm_token"] = json!(code());
+    error_text(&call(&client, "bs_submit", wrong).await);
+    // a code nobody issued
+    call(&client, "bs_submit", args.clone()).await;
+    let mut guess = args.clone();
+    guess["confirm_token"] = json!("0000-0000");
+    error_text(&call(&client, "bs_submit", guess).await);
+    // the failed guess used up the real code too
+    let mut used = args.clone();
+    used["confirm_token"] = json!(code());
+    error_text(&call(&client, "bs_submit", used).await);
+    assert_eq!(posts(&server).await, 0);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_used_code_cannot_submit_twice() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    // the folder keeps listing no submission, so the same preview comes back
+    accepting_folder(&server, 100).await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "{LE}/dropbox/folders/179673/submissions/mysubmissions/"
+        )))
+        .respond_with(ResponseTemplate::new(403).set_body_string("no"))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let (dir, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (opts, codes) = opts_codes();
+    let client = connect_with(manager(&server, dir.path()), opts, ()).await;
+    let (_, args) = submit_args(work.path(), "verslag.pdf");
+    call(&client, "bs_submit", args.clone()).await;
+    let mut confirmed = args.clone();
+    confirmed["confirm_token"] = json!(codes.lock().unwrap()[0].code.clone());
+    // Brightspace refuses: the one POST happened
+    error_text(&call(&client, "bs_submit", confirmed.clone()).await);
+    assert_eq!(posts(&server).await, 1);
+    // the same code again: used up, no second POST
+    let text = error_text(&call(&client, "bs_submit", confirmed).await);
+    assert!(text.contains("unknown or was already used"), "{text}");
+    assert_eq!(posts(&server).await, 1);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_folder_that_takes_no_submission_is_refused_without_a_code() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    let mut closed: Value =
+        serde_json::from_str(&fixture("dropbox_folders.json", &server.uri())).unwrap();
+    for f in closed.as_array_mut().unwrap() {
+        f["Availability"] = json!({"StartDate": null, "EndDate": "2026-12-01T00:00:00.000Z"});
+    }
+    Mock::given(method("GET"))
+        .and(path(format!("{LE}/dropbox/folders/")))
+        .respond_with(json_body(closed.to_string()))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    accepting_folder(&server, 100).await;
+    let (dir, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (opts, codes) = opts_codes();
+    let client = connect_with(manager(&server, dir.path()), opts, ()).await;
+    let (_, args) = submit_args(work.path(), "verslag.pdf");
+    let text = error_text(&call(&client, "bs_submit", args).await);
+    assert!(text.contains("is closed"), "{text}");
+    assert!(codes.lock().unwrap().is_empty());
+    assert_eq!(posts(&server).await, 0);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unconfirmed_submission_is_an_error_naming_bs_assignments() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    accepting_folder(&server, 100).await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "{LE}/dropbox/folders/179673/submissions/mysubmissions/"
+        )))
+        .respond_with(ResponseTemplate::new(500))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let (dir, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let client = connect_with(
+        manager(&server, dir.path()),
+        opts_codes().0,
+        FormClient(Some(true)),
+    )
+    .await;
+    let (_, args) = submit_args(work.path(), "verslag.pdf");
+    let text = error_text(&call(&client, "bs_submit", args).await);
+    assert!(text.contains("bs_assignments"), "{text}");
+    assert_eq!(posts(&server).await, 1);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_symlink_to_the_servers_own_files_is_refused() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = connect(manager(&server, dir.path())).await;
+    let own = dir.path().join("session.json");
+    std::fs::write(&own, b"x").unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let link = work.path().join("verslag.pdf");
+    std::os::unix::fs::symlink(&own, &link).unwrap();
+    let text = error_text(
+        &call(
+            &client,
+            "bs_submit",
+            json!({ "course": "202642", "folder": 179673, "path": link.to_string_lossy() }),
         )
         .await,
     );

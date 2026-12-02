@@ -3,9 +3,10 @@
 
 mod common;
 
-use common::{COURSE, LE, answer, client, enrolled, fixture, json};
+use common::{COURSE, LE, LP, answer, client, enrolled, fixture, json};
 use serde_json::Value;
 use wh_brightspace::{BsError, SubmissionRule};
+use wh_session::SessionError;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -119,6 +120,11 @@ async fn closed_text_only_and_one_time_folders_are_refused() {
             false,
             "takes no file submissions",
         ),
+        (
+            r#"{"DropboxType":1}"#,
+            false,
+            "group submissions are not supported yet",
+        ),
         (r#"{"SubmissionsRule":4}"#, true, "allows one submission"),
         (
             r#"{"AllowableFileType":5,"CustomAllowableFileTypes":["docx",".odt"]}"#,
@@ -148,6 +154,7 @@ async fn closed_text_only_and_one_time_folders_are_refused() {
             matches!(&e, BsError::Refused(m) if m.contains(expected)),
             "{edit}: {e}"
         );
+        assert!(posts(&server).await.is_empty(), "{edit}");
     }
 }
 
@@ -342,4 +349,288 @@ async fn a_folder_that_closed_after_the_preview_is_not_sent_to() {
         "{e}"
     );
     assert!(posts(&server).await.is_empty());
+}
+
+/// A previewed plan for `verslag.pdf` against a folder edited by `first`, then by `second`
+/// (the folder as the check before the POST sees it).
+async fn plan_then_folder_changes(
+    first: &str,
+    second: &str,
+) -> (MockServer, wh_brightspace::SubmitPlan, BsError) {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    let at = |edit: &str| {
+        let mut all: Value =
+            serde_json::from_str(&fixture("dropbox_folders.json", &server.uri())).unwrap();
+        let patch: Value = serde_json::from_str(edit).unwrap();
+        for f in all.as_array_mut().unwrap() {
+            for (k, v) in patch.as_object().unwrap() {
+                f[k] = v.clone();
+            }
+        }
+        all.to_string()
+    };
+    Mock::given(method("GET"))
+        .and(path(folders_at()))
+        .respond_with(json(at(first)))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(folders_at()))
+        .respond_with(json(at(second)))
+        .mount(&server)
+        .await;
+    submissions(&server, 10, "x").await;
+    accepting(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf");
+    let c = client(&server, dir.path());
+    let plan = c
+        .plan_submit("202642", FOLDER, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let e = c.submit(&plan).await.unwrap().result.unwrap_err();
+    (server, plan, e)
+}
+
+#[tokio::test]
+async fn a_deadline_or_rule_change_after_the_preview_is_not_sent_to() {
+    for (first, second) in [
+        // the due date passed (now: 2026-12-02T08:30Z)
+        (
+            r#"{"DueDate":"2027-01-01T00:00:00.000Z"}"#,
+            r#"{"DueDate":"2026-12-01T00:00:00.000Z"}"#,
+        ),
+        (r#"{"SubmissionsRule":2}"#, r#"{"SubmissionsRule":3}"#),
+    ] {
+        let (server, plan, e) = plan_then_folder_changes(first, second).await;
+        assert!(!plan.past_due || first.contains("2026"), "{first}");
+        assert!(
+            matches!(&e, BsError::Refused(m) if m.contains("changed since the preview") && m.contains("new preview")),
+            "{second}: {e}"
+        );
+        assert!(posts(&server).await.is_empty(), "{second}");
+    }
+}
+
+#[tokio::test]
+async fn the_confirmation_is_bound_to_deadline_rule_and_group() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    folders_with(&server, |_| {}).await;
+    submissions(&server, 10, "x").await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf");
+    let plan = client(&server, dir.path())
+        .plan_submit("202642", FOLDER, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let base = plan.fingerprint();
+    let mut other = plan.clone();
+    other.past_due = !other.past_due;
+    assert_ne!(other.fingerprint(), base);
+    let mut other = plan.clone();
+    other.group = !other.group;
+    assert_ne!(other.fingerprint(), base);
+    let mut other = plan.clone();
+    other.rule = Some(SubmissionRule::Overwrite);
+    assert_ne!(other.fingerprint(), base);
+}
+
+#[tokio::test]
+async fn submissions_that_changed_after_the_preview_are_not_sent_to() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    folders_with(&server, |_| {}).await;
+    // empty for the preview, a submission by the time of the check
+    submissions(&server, 1, "ander.pdf").await;
+    accepting(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf");
+    let c = client(&server, dir.path());
+    let plan = c
+        .plan_submit("202642", FOLDER, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let e = c.submit(&plan).await.unwrap().result.unwrap_err();
+    assert!(
+        matches!(&e, BsError::Refused(m) if m.contains("changed since the preview")),
+        "{e}"
+    );
+    assert!(posts(&server).await.is_empty());
+}
+
+/// A preview that works, then `xsrf` as the answer of the token request.
+async fn submit_with_token_answer(xsrf: ResponseTemplate) -> (MockServer, BsError) {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    folders_with(&server, |_| {}).await;
+    submissions(&server, 10, "x").await;
+    Mock::given(method("GET"))
+        .and(path("/d2l/lp/auth/xsrf-tokens"))
+        .respond_with(xsrf)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(mine_at()))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf");
+    let c = client(&server, dir.path());
+    let plan = c
+        .plan_submit("202642", FOLDER, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let e = c.submit(&plan).await.unwrap().result.unwrap_err();
+    (server, e)
+}
+
+#[tokio::test]
+async fn a_failing_token_request_sends_nothing() {
+    let (server, e) = submit_with_token_answer(ResponseTemplate::new(500)).await;
+    assert!(matches!(e, BsError::Upstream { status: 500, .. }), "{e}");
+    assert!(posts(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_unusable_token_is_site_changed_and_never_quoted() {
+    for body in [
+        r#"{"referrerToken":"bad\ntoken"}"#,
+        r#"{"referrerToken":""}"#,
+        r#"{"referrerToken":123456789}"#,
+        r#"{"other":1}"#,
+    ] {
+        let (server, e) = submit_with_token_answer(json(body.into())).await;
+        assert!(
+            matches!(
+                &e,
+                BsError::SiteChanged {
+                    what: "xsrf token",
+                    ..
+                }
+            ),
+            "{body}: {e}"
+        );
+        assert!(!e.to_string().contains("123456789"), "{e}");
+        assert!(posts(&server).await.is_empty(), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_sign_out_before_the_post_renews_the_session_and_sends_nothing() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    // the preview sees the folders; the check before the POST is told the session is gone
+    Mock::given(method("GET"))
+        .and(path(folders_at()))
+        .respond_with(json(fixture("dropbox_folders.json", &server.uri())))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(folders_at()))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    common::silent_relogin(&server).await;
+    submissions(&server, 10, "x").await;
+    accepting(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf");
+    let c = client(&server, dir.path());
+    let plan = c
+        .plan_submit("202642", FOLDER, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let e = c.submit(&plan).await.unwrap_err();
+    assert!(matches!(e.root(), SessionError::SessionRenewed), "{e}");
+    assert!(posts(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_login_page_answering_the_post_is_unconfirmed() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    folders_with(&server, |_| {}).await;
+    submissions(&server, 100, "x").await;
+    answer(&server, "/d2l/lp/auth/xsrf-tokens", "xsrf_tokens.json").await;
+    Mock::given(method("POST"))
+        .and(path(mine_at()))
+        .respond_with(common::redirect("/d2l/login"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/d2l/login"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("login"))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf");
+    let c = client(&server, dir.path());
+    let plan = c
+        .plan_submit("202642", FOLDER, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let e = c.submit(&plan).await.unwrap().result.unwrap_err();
+    assert!(
+        matches!(&e, BsError::Unconfirmed(m) if m.contains("bs_assignments") && m.contains("ended the session")),
+        "{e}"
+    );
+    assert_eq!(posts(&server).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_403_on_the_post_with_a_lost_session_is_unconfirmed() {
+    let server = MockServer::start().await;
+    // enrollments work, whoami does not (the session is gone by the time of the 403)
+    answer(
+        &server,
+        &format!("{LP}/enrollments/myenrollments/"),
+        "myenrollments.json",
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{LP}/users/whoami")))
+        .respond_with(common::forbidden_text())
+        .mount(&server)
+        .await;
+    folders_with(&server, |_| {}).await;
+    submissions(&server, 100, "x").await;
+    answer(&server, "/d2l/lp/auth/xsrf-tokens", "xsrf_tokens.json").await;
+    Mock::given(method("POST"))
+        .and(path(mine_at()))
+        .respond_with(ResponseTemplate::new(403).set_body_string("Forbidden"))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf");
+    let c = client(&server, dir.path());
+    let plan = c
+        .plan_submit("202642", FOLDER, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let e = c.submit(&plan).await.unwrap().result.unwrap_err();
+    assert!(
+        matches!(&e, BsError::Unconfirmed(m) if m.contains("log in again") && m.contains("bs_assignments")),
+        "{e}"
+    );
 }

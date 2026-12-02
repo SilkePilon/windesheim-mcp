@@ -322,6 +322,8 @@ impl WhServer {
                     .await,
             )
             .await?;
+        // the file the preview resolved (symlinks followed) must not be one of the server's own
+        self.outside_own_dirs(Path::new(&plan.path))?;
         let summary = bs_submit_summary(&plan);
         let mut out = BsSubmitOutput {
             state: WriteState::Cancelled,
