@@ -82,8 +82,12 @@ Files are named by the `download` reference the other commands print. Submitting
     cargo run -p windesheim-mcp -- search "ip plan" --source brightspace
 
 `whats-new` keeps its markers in `whats_new.json` and `search` its index in `search-index.json`, both
-in the state dir (owner-only); the index is rebuilt per source after 30 minutes. A source that cannot
-be read is named on stderr; the others still print.
+in the state dir (owner-only); an unreadable `whats_new.json` is moved aside to
+`whats_new.json.broken-<time>` and the answer says the markers were reset. The index is rebuilt per
+source after 30 minutes (after a failed rebuild not before 5 minutes). Ans results carry a date only;
+a result already shown is not shown again (with `--since` it is). A source that cannot be read is
+named on stderr; the others still print. Item references like `ans:assignment/1947974` are taken by
+`ans_result` as they are.
 
 ### Live tests
 

@@ -28,6 +28,11 @@ fn date(d: i64) -> String {
     format!("{y:04}-{m:02}-{dd:02}")
 }
 
+/// The local date after `date` (`2026-12-13` → `2026-12-14`).
+fn next_day(date_text: &str) -> String {
+    clock::day_number(date_text).map_or_else(|| date_text.to_owned(), |d| date(d + 1))
+}
+
 /// Monday and Sunday (local dates) of the week `week` names, seen from `now`.
 pub fn week_range(week: Option<&str>, now: i64) -> Result<(String, String), String> {
     let today = clock::day_number(&clock::amsterdam_local(now)[..10]).unwrap_or_default();
@@ -56,17 +61,20 @@ impl WhServer {
     ) -> Result<Vec<PromptMessage>, ErrorData> {
         let (monday, sunday) = week_range(args.week.as_deref(), (self.inner.opts.now)())
             .map_err(|e| ErrorData::invalid_params(e, None))?;
+        let (_, next_sunday) = week_range(Some(&next_day(&sunday)), 0)
+            .map_err(|e| ErrorData::internal_error(e, None))?;
         let text = format!(
             "Make a study plan for my Windesheim week from {monday} to {sunday}.\n\
              1. Call `schedule` with from={monday} and to={sunday} for my lessons, tests and \
              holidays.\n\
-             2. Call `deadlines` with from={monday} and to={sunday} (and look at the week after \
-             as well, to start on time).\n\
-             3. Call `whats_new` for new results, announcements and assignments.\n\
+             2. Call `deadlines` with from={monday} and to={next_sunday}: this week and the \
+             next, so work for early next-week deadlines can start this week.\n\
+             3. Call `whats_new` with since={monday} for results, announcements and assignments \
+             since Monday (with `since` it does not move my \"last seen\" markers).\n\
              Then give a day-by-day plan (Monday to Sunday): fixed lessons and tests first, then \
              blocks of work for each deadline (most urgent first, with the time it is due), and \
-             a short list of new things to read. Mention any source in `sources` that could not \
-             be read. Answer in Dutch unless I write in another language."
+             a short list of new things to read. Mention any read in `sources` that is not `ok`. \
+             Answer in Dutch unless I write in another language."
         );
         Ok(vec![PromptMessage::new_text(Role::User, text)])
     }
@@ -81,7 +89,8 @@ impl WhServer {
         Parameters(args): Parameters<FeedbackArgs>,
     ) -> Result<Vec<PromptMessage>, ErrorData> {
         let scope = match (args.course.as_deref(), args.assignment.as_deref()) {
-            (_, Some(a)) => format!("the assignment {a:?}"),
+            (Some(c), Some(a)) => format!("the assignment {a:?} of the course {c:?}"),
+            (None, Some(a)) => format!("the assignment {a:?}"),
             (Some(c), None) => format!("the course {c:?}"),
             (None, None) => "all my courses".to_owned(),
         };

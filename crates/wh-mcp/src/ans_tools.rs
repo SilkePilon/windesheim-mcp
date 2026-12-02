@@ -39,8 +39,69 @@ pub struct AssignmentsArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ResultArgs {
-    /// The assignment id (from `ans_assignments`).
-    pub assignment: u64,
+    /// The assignment id (from `ans_assignments`), or the reference `ans:assignment/<id>` that
+    /// `deadlines`, `whats_new` and `search` give.
+    pub assignment: AssignmentRef,
+}
+
+/// An Ans assignment id: the number, or the reference `ans:assignment/<id>` (also as text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssignmentRef(pub u64);
+
+impl AssignmentRef {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let s = s.trim();
+        s.strip_prefix("ans:assignment/")
+            .unwrap_or(s)
+            .parse()
+            .map(Self)
+            .map_err(|_| {
+                format!(
+                    "{} is not an Ans assignment id or an `ans:assignment/<id>` reference (an \
+                     `ans:result/<id>` is a result id: find its assignment with \
+                     `ans_assignments`)",
+                    quoted(s)
+                )
+            })
+    }
+}
+
+impl<'de> Deserialize<'de> for AssignmentRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Number(u64),
+            Text(String),
+        }
+        match Raw::deserialize(d).map_err(|_| {
+            serde::de::Error::custom(
+                "an Ans assignment id (a number) or an `ans:assignment/<id>` reference",
+            )
+        })? {
+            Raw::Number(n) => Ok(Self(n)),
+            Raw::Text(t) => Self::parse(&t).map_err(serde::de::Error::custom),
+        }
+    }
+}
+
+impl schemars::JsonSchema for AssignmentRef {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "AssignmentRef".into()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "oneOf": [
+                { "type": "integer", "minimum": 0 },
+                { "type": "string", "pattern": "^(ans:assignment/)?[0-9]+$" }
+            ]
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -222,7 +283,7 @@ impl WhServer {
         Parameters(args): Parameters<ResultArgs>,
     ) -> Result<Json<ResultOutput>, String> {
         let (result, notice) = self
-            .answer(self.ans()?.result(args.assignment).await)
+            .answer(self.ans()?.result(args.assignment.0).await)
             .await?;
         Ok(Json(ResultOutput::new(result, notice)))
     }
@@ -410,6 +471,28 @@ impl WhServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assignment_references_and_numbers() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<AssignmentRef>(v);
+        assert_eq!(
+            parse(serde_json::json!(1947974)).unwrap(),
+            AssignmentRef(1947974)
+        );
+        assert_eq!(
+            parse(serde_json::json!("ans:assignment/1947974")).unwrap(),
+            AssignmentRef(1947974)
+        );
+        assert_eq!(
+            parse(serde_json::json!(" 1947974 ")).unwrap(),
+            AssignmentRef(1947974)
+        );
+        let e = parse(serde_json::json!("ans:result/10000001"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("ans_assignments"), "{e}");
+        assert!(parse(serde_json::json!(-1)).is_err());
+    }
 
     #[test]
     fn upload_ids_from_ids_and_ans_links_only() {

@@ -410,6 +410,19 @@ async fn prompts_name_the_week_and_the_tools() {
         text.contains("`deadlines`") && text.contains("`schedule`"),
         "{text}"
     );
+    // `whats_new` looks back to Monday: the markers stay where they are
+    assert!(text.contains("`whats_new` with since=2026-12-07"), "{text}");
+    let mut params = GetPromptRequestParams::new("feedback_samenvatting");
+    params = params.with_arguments(serde_json::Map::from_iter([
+        ("course".to_owned(), json!("Infrastructuur")),
+        ("assignment".to_owned(), json!("DP18")),
+    ]));
+    let prompt = client.get_prompt(params).await.unwrap();
+    let text = &prompt.messages[0].content.as_text().expect("text").text;
+    assert!(
+        text.contains("the assignment \"DP18\" of the course \"Infrastructuur\""),
+        "{text}"
+    );
     let prompt = client
         .get_prompt(GetPromptRequestParams::new("feedback_samenvatting"))
         .await

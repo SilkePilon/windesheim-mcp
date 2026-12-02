@@ -288,6 +288,21 @@ async fn a_graded_result_in_full() {
         out["message"],
         "\"Zwolle - Infrastructuur - DP18 - IP Plan\" is graded: 6.0 / 8.0 (75%)."
     );
+    // the reference `deadlines`, `whats_new` and `search` give is taken as well
+    for reference in [json!("ans:assignment/1947974"), json!("1947974")] {
+        let again =
+            structured(&call(&client, "ans_result", json!({ "assignment": reference })).await)
+                .clone();
+        assert_eq!(again["title"], out["title"]);
+    }
+    for bad in [
+        json!("ans:result/10000001"),
+        json!("brightspace:folder/1/2"),
+        json!(-1),
+    ] {
+        let result = call(&client, "ans_result", json!({ "assignment": bad })).await;
+        assert_eq!(result.is_error, Some(true), "{bad}: {result:?}");
+    }
     client.cancel().await.unwrap();
 }
 
