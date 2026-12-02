@@ -130,6 +130,15 @@ const TOOLS: &[(&str, Hints)] = &[
         "ans_result",
         (Some(true), Some(false), Some(true), Some(true)),
     ),
+    // submitting cannot be undone
+    (
+        "ans_submit",
+        (Some(false), Some(true), Some(false), Some(true)),
+    ),
+    (
+        "ans_upload",
+        (Some(false), Some(false), Some(false), Some(true)),
+    ),
     ("login", (Some(false), Some(false), Some(false), Some(true))),
     (
         "login_code",

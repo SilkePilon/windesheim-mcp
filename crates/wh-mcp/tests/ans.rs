@@ -91,17 +91,30 @@ pub fn opts() -> ServerOptions {
     }
 }
 
-async fn connect(manager: Result<Manager, String>) -> RunningService<RoleClient, ()> {
+async fn connect_with<H: rmcp::ClientHandler>(
+    manager: Result<Manager, String>,
+    opts: ServerOptions,
+    handler: H,
+) -> RunningService<RoleClient, H> {
     let (server_io, client_io) = tokio::io::duplex(256 * 1024);
-    let server = WhServer::new(manager, opts());
+    let server = WhServer::new(manager, opts);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.unwrap();
         let _ = running.waiting().await;
     });
-    ().serve(client_io).await.unwrap()
+    handler.serve(client_io).await.unwrap()
 }
 
-async fn call(client: &RunningService<RoleClient, ()>, tool: &str, args: Value) -> CallToolResult {
+/// A client without elicitation.
+async fn connect(manager: Result<Manager, String>) -> RunningService<RoleClient, ()> {
+    connect_with(manager, opts(), ()).await
+}
+
+async fn call<H: rmcp::ClientHandler>(
+    client: &RunningService<RoleClient, H>,
+    tool: &str,
+    args: Value,
+) -> CallToolResult {
     let mut params = CallToolRequestParams::new(tool.to_owned());
     if let Value::Object(map) = args {
         params = params.with_arguments(map);
@@ -405,5 +418,368 @@ async fn a_download_returns_the_path_and_a_resource_link() {
         .await,
     );
     assert!(text.contains("absolute path"), "{text}");
+    client.cancel().await.unwrap();
+}
+
+// ---------------------------------------------------------------- write tools (wiremock only)
+
+const UPLOADS: &str = "/universities/178/courses/716245/assignments/1947976/uploads";
+const OBJECT: &str = "/ans/178-716245-1947976/00000000-0000-4000-8000-000000000001/";
+const READY: &str = "/universities/178/courses/716245/assignments/1947976/results/10000002/ready";
+
+/// A client with form elicitation that answers the confirmation form with `confirm`, or
+/// declines it (`None`), and records the messages it was shown.
+#[derive(Clone, Default)]
+struct ConfirmClient {
+    confirm: Option<bool>,
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl rmcp::ClientHandler for ConfirmClient {
+    fn get_info(&self) -> rmcp::model::ClientConfig {
+        rmcp::model::InitializeRequestParams::new(
+            rmcp::model::ClientCapabilities::builder()
+                .enable_elicitation()
+                .build(),
+            rmcp::model::Implementation::new("confirm-client", "0.0.0"),
+        )
+        .with_protocol_version(rmcp::model::ProtocolVersion::V_2025_11_25)
+    }
+
+    async fn create_elicitation(
+        &self,
+        request: rmcp::model::ElicitRequestParams,
+        _context: rmcp::service::RequestContext<RoleClient>,
+    ) -> Result<rmcp::model::ElicitResult, rmcp::ErrorData> {
+        self.asked.lock().unwrap().push(format!("{request:?}"));
+        Ok(match self.confirm {
+            Some(confirm) => rmcp::model::ElicitResult::new(rmcp::model::ElicitationAction::Accept)
+                .with_content(json!({ "confirm": confirm })),
+            None => rmcp::model::ElicitResult::new(rmcp::model::ElicitationAction::Decline),
+        })
+    }
+}
+
+/// DP19's uploads page: `first` for the first `times` requests, then `after`; the object store
+/// and Ans' upload notice and submit form answer as on Ans.
+async fn dp19(server: &MockServer, first: String, times: u64, after: String) {
+    Mock::given(method("GET"))
+        .and(path("/routing/assignments/1947976"))
+        .respond_with(redirect(UPLOADS))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(UPLOADS))
+        .respond_with(html(first))
+        .up_to_n_times(times)
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(UPLOADS))
+        .respond_with(html(after))
+        .with_priority(2)
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(OBJECT))
+        .respond_with(ResponseTemplate::new(201))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/uploads"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("/* js */"))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(READY))
+        .respond_with(redirect(UPLOADS))
+        .mount(server)
+        .await;
+}
+
+/// The page after uploading `name`.
+fn with_file(base: &str, name: &str) -> String {
+    fixture("uploads_ready.html", base).replace("concept-versie.pdf", name)
+}
+
+/// The page after submitting.
+fn submitted(base: &str) -> String {
+    let page = fixture("uploads_ready.html", base);
+    let start = page.find(r#"<form class="mt-3" method="post""#).unwrap();
+    let end = start + page[start..].find("</form>").unwrap() + "</form>".len();
+    format!(
+        "{}<button type=\"button\" class=\"button-secondary mt-3\" disabled>Ingeleverd</button>{}",
+        &page[..start],
+        &page[end..]
+    )
+}
+
+async fn posts(server: &MockServer, at: &str) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST" && r.url.path() == at)
+        .count()
+}
+
+#[tokio::test]
+async fn an_upload_the_student_confirms_in_the_form() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    // preview and upload see the empty page, the check afterwards the file
+    dp19(
+        &server,
+        fixture("uploads_open.html", &base),
+        2,
+        with_file(&base, "verslag.pdf"),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("verslag.pdf");
+    std::fs::write(&file, b"%PDF synthetic").unwrap();
+    let handler = ConfirmClient {
+        confirm: Some(true),
+        ..ConfirmClient::default()
+    };
+    let client = connect_with(manager(&server, dir.path(), true), opts(), handler.clone()).await;
+
+    let out = structured(
+        &call(
+            &client,
+            "ans_upload",
+            json!({ "assignment": 1947976, "path": file }),
+        )
+        .await,
+    )
+    .clone();
+    assert_eq!(out["state"], "done", "{out}");
+    assert_eq!(out["upload"]["name"], "verslag.pdf");
+    assert_eq!(out["confirm_token"], Value::Null);
+    let asked = handler.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].contains("verslag.pdf") && asked[0].contains("Simulatie Packet Tracer"),
+        "{asked:?}"
+    );
+    assert_eq!(posts(&server, OBJECT).await, 1);
+    assert_eq!(posts(&server, "/uploads").await, 1);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_declined_or_unticked_form_uploads_nothing() {
+    for confirm in [None, Some(false)] {
+        let server = MockServer::start().await;
+        let base = server.uri();
+        dp19(
+            &server,
+            fixture("uploads_open.html", &base),
+            9,
+            fixture("uploads_open.html", &base),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("verslag.pdf");
+        std::fs::write(&file, b"x").unwrap();
+        let handler = ConfirmClient {
+            confirm,
+            ..ConfirmClient::default()
+        };
+        let client = connect_with(manager(&server, dir.path(), true), opts(), handler).await;
+        let out = structured(
+            &call(
+                &client,
+                "ans_upload",
+                json!({ "assignment": 1947976, "path": file }),
+            )
+            .await,
+        )
+        .clone();
+        assert_eq!(out["state"], "cancelled", "{out}");
+        assert_eq!(posts(&server, OBJECT).await, 0);
+        client.cancel().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn without_forms_a_one_time_token_confirms_the_exact_upload() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    // every call reads a preview first (5 calls), and the upload reads the page once more
+    // before sending: six times the empty page, then the page with the file
+    dp19(
+        &server,
+        fixture("uploads_open.html", &base),
+        6,
+        with_file(&base, "verslag.pdf"),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("verslag.pdf");
+    std::fs::write(&file, b"%PDF synthetic").unwrap();
+    let other = dir.path().join("ander.pdf");
+    std::fs::write(&other, b"other").unwrap();
+    let client = connect(manager(&server, dir.path(), true)).await;
+    let args = json!({ "assignment": 1947976, "path": file });
+
+    let out = structured(&call(&client, "ans_upload", args.clone()).await).clone();
+    assert_eq!(out["state"], "confirmation_required", "{out}");
+    assert!(
+        out["summary"]
+            .as_str()
+            .unwrap()
+            .contains("verslag.pdf (14 bytes)"),
+        "{out}"
+    );
+    assert_eq!(out["expires_in_secs"], 600);
+    let token = out["confirm_token"].as_str().unwrap().to_owned();
+    assert_eq!(posts(&server, OBJECT).await, 0);
+
+    // a token for this file does not upload another one, and is used up by trying
+    let text = error_text(
+        &call(
+            &client,
+            "ans_upload",
+            json!({ "assignment": 1947976, "path": other, "confirm_token": token }),
+        )
+        .await,
+    );
+    assert!(text.contains("different action"), "{text}");
+    let text = error_text(
+        &call(
+            &client,
+            "ans_upload",
+            json!({ "assignment": 1947976, "path": file, "confirm_token": token }),
+        )
+        .await,
+    );
+    assert!(text.contains("unknown or was already used"), "{text}");
+    assert_eq!(posts(&server, OBJECT).await, 0);
+
+    // a fresh preview, then its token
+    let out = structured(&call(&client, "ans_upload", args.clone()).await).clone();
+    let token = out["confirm_token"].as_str().unwrap().to_owned();
+    let mut confirmed = args.clone();
+    confirmed["confirm_token"] = json!(token);
+    let out = structured(&call(&client, "ans_upload", confirmed.clone()).await).clone();
+    assert_eq!(out["state"], "done", "{out}");
+    assert_eq!(posts(&server, OBJECT).await, 1);
+    // the token worked once
+    let text = error_text(&call(&client, "ans_upload", confirmed).await);
+    assert!(text.contains("unknown or was already used"), "{text}");
+    assert_eq!(posts(&server, OBJECT).await, 1);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_expired_token_does_nothing() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    dp19(
+        &server,
+        fixture("uploads_ready.html", &base),
+        9,
+        submitted(&base),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let options = ServerOptions {
+        confirm_ttl: Duration::ZERO,
+        ..opts()
+    };
+    let client = connect_with(manager(&server, dir.path(), true), options, ()).await;
+    let out =
+        structured(&call(&client, "ans_submit", json!({ "assignment": 1947976 })).await).clone();
+    let token = out["confirm_token"].as_str().unwrap().to_owned();
+    let text = error_text(
+        &call(
+            &client,
+            "ans_submit",
+            json!({ "assignment": 1947976, "confirm_token": token }),
+        )
+        .await,
+    );
+    assert!(text.contains("expired"), "{text}");
+    assert_eq!(posts(&server, READY).await, 0);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_submit_with_its_token() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    // four calls read a preview, the submit reads the page once more before posting: five
+    // times the page with the file, then "Ingeleverd"
+    dp19(
+        &server,
+        fixture("uploads_ready.html", &base),
+        5,
+        submitted(&base),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = connect(manager(&server, dir.path(), true)).await;
+
+    let out =
+        structured(&call(&client, "ans_submit", json!({ "assignment": 1947976 })).await).clone();
+    assert_eq!(out["state"], "confirmation_required", "{out}");
+    let summary = out["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("concept-versie.pdf") && summary.contains("cannot be undone"),
+        "{summary}"
+    );
+    let token = out["confirm_token"].as_str().unwrap().to_owned();
+    // a token of a submit is not one of an upload
+    let file = dir.path().join("x.pdf");
+    std::fs::write(&file, b"x").unwrap();
+    let text = error_text(
+        &call(
+            &client,
+            "ans_upload",
+            json!({ "assignment": 1947976, "path": file, "confirm_token": token }),
+        )
+        .await,
+    );
+    assert!(text.contains("different action"), "{text}");
+
+    let out =
+        structured(&call(&client, "ans_submit", json!({ "assignment": 1947976 })).await).clone();
+    let token = out["confirm_token"].as_str().unwrap().to_owned();
+    let out = structured(
+        &call(
+            &client,
+            "ans_submit",
+            json!({ "assignment": 1947976, "confirm_token": token }),
+        )
+        .await,
+    )
+    .clone();
+    assert_eq!(out["state"], "done", "{out}");
+    assert_eq!(
+        out["message"],
+        "\"Zwolle - Infrastructuur - DP19 - Simulatie Packet Tracer\" is submitted."
+    );
+    assert_eq!(posts(&server, READY).await, 1);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_upload_needs_an_absolute_path() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = connect(manager(&server, dir.path(), true)).await;
+    let text = error_text(
+        &call(
+            &client,
+            "ans_upload",
+            json!({ "assignment": 1947976, "path": "verslag.pdf" }),
+        )
+        .await,
+    );
+    assert!(text.contains("absolute path"), "{text}");
+    assert!(server.received_requests().await.unwrap().is_empty());
     client.cancel().await.unwrap();
 }

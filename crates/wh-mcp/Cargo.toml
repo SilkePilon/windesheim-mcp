@@ -11,6 +11,7 @@ wh-auth.workspace = true
 wh-session.workspace = true
 wh-ans.workspace = true
 url.workspace = true
+rand.workspace = true
 rmcp.workspace = true
 schemars.workspace = true
 serde.workspace = true

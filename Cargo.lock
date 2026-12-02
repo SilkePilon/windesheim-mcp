@@ -3380,6 +3380,7 @@ name = "wh-mcp"
 version = "2.0.0-alpha.1"
 dependencies = [
  "notify-rust",
+ "rand",
  "rmcp",
  "schemars",
  "serde",

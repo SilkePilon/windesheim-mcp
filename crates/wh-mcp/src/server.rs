@@ -15,6 +15,7 @@ use wh_ans::AnsClient;
 use wh_auth::AdfsOptions;
 use wh_session::{SessionError, SourceState};
 
+use crate::confirm::ConfirmTokens;
 use crate::errors::session_error_text;
 use crate::job::{LoginJob, Progress};
 use crate::output::{LoginOutput, LogoutOutput, StatusOutput};
@@ -35,7 +36,10 @@ Ans (ans.app, assignments and results): `ans_courses` lists the student's course
 assignment's state, uploaded files, points per criterion, chosen rubric level, all level \
 descriptions and teacher comments, and `ans_download` saves a file (by `upload_id`). Ans allows one \
 session per student: when a result has a `notice`, tell the student that their Ans session in the \
-browser ended.";
+browser ended. `ans_upload` and `ans_submit` change Ans: call them only when the student asks; the \
+student confirms in a form, or the result is `confirmation_required` with a `summary` and a \
+`confirm_token`: show the summary, and only after the student explicitly agrees call the tool again \
+with the token. Submitting is definitive.";
 
 pub const NO_ACCOUNT: &str =
     "no Windesheim account is configured; the student runs `windesheim-mcp setup` in a terminal";
@@ -57,6 +61,8 @@ pub struct ServerOptions {
     pub downloads_dir: Option<PathBuf>,
     /// The current local Dutch time (`2026-12-02T09:30`) for assignment phases; tests fix it.
     pub now: fn() -> String,
+    /// How long a write tool's `confirm_token` stays valid.
+    pub confirm_ttl: Duration,
 }
 
 impl Default for ServerOptions {
@@ -69,6 +75,7 @@ impl Default for ServerOptions {
             elicit_wait: Duration::from_secs(50),
             downloads_dir: None,
             now: wh_ans::when::amsterdam_now,
+            confirm_ttl: Duration::from_secs(600),
         }
     }
 }
@@ -79,6 +86,8 @@ pub(crate) struct Inner {
     /// The Ans client on the same manager.
     pub(crate) ans: Result<AnsClient<DynStore>, String>,
     pub(crate) opts: ServerOptions,
+    /// One-time tokens of write previews (`ans_upload`, `ans_submit`).
+    pub(crate) confirms: ConfirmTokens,
     /// The current or last login job of this server.
     job: Mutex<Option<Arc<LoginJob>>>,
 }
@@ -146,6 +155,7 @@ impl WhServer {
             inner: Arc::new(Inner {
                 ans: manager.clone().map(AnsClient::new),
                 manager,
+                confirms: ConfirmTokens::new(opts.confirm_ttl),
                 opts,
                 job: Mutex::new(None),
             }),

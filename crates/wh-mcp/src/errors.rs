@@ -112,6 +112,13 @@ mod tests {
     }
 
     #[test]
+    fn an_unconfirmed_write_keeps_its_stage_text() {
+        let e = AnsError::Unconfirmed("the submit request was answered, but not shown".into());
+        let text = ans_error_text(&e, Renewal::None);
+        assert_eq!(text, "the submit request was answered, but not shown");
+    }
+
+    #[test]
     fn ans_errors_keep_their_text_and_report_a_relogin() {
         let e = AnsError::Refused("\"DP18\" is already submitted".into());
         assert_eq!(

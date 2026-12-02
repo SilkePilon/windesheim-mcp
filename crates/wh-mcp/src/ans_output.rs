@@ -3,7 +3,10 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use wh_ans::{Assignment, AssignmentResult, Course, Downloaded, Phase, ResultState};
+use wh_ans::{
+    Assignment, AssignmentResult, Course, Downloaded, Phase, ResultState, SubmitPlan, Upload,
+    UploadPlan,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CoursesOutput {
@@ -118,4 +121,83 @@ pub struct DownloadOutput {
     pub uri: String,
     pub notice: Option<String>,
     pub message: String,
+}
+
+/// How a write tool call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteState {
+    /// Done on Ans.
+    Done,
+    /// Nothing was done: show `summary` to the student and, only when they agree, call the tool
+    /// again with the same arguments and `confirm_token`.
+    ConfirmationRequired,
+    /// The student did not confirm; nothing was done.
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UploadOutput {
+    pub state: WriteState,
+    /// What the upload does (shown to the student before it happens).
+    pub summary: String,
+    pub plan: UploadPlan,
+    /// For `confirmation_required`: pass back to confirm (once, see `expires_in_secs`).
+    pub confirm_token: Option<String>,
+    pub expires_in_secs: Option<u64>,
+    /// For `done`: the new file on Ans.
+    pub upload: Option<Upload>,
+    /// For `done`: every file now on the assignment's uploads page.
+    pub uploads: Vec<Upload>,
+    pub notice: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubmitOutput {
+    pub state: WriteState,
+    /// What the submit does (shown to the student before it happens).
+    pub summary: String,
+    pub plan: SubmitPlan,
+    pub confirm_token: Option<String>,
+    pub expires_in_secs: Option<u64>,
+    /// For `done`: the files submitted.
+    pub uploads: Vec<Upload>,
+    pub notice: Option<String>,
+    pub message: String,
+}
+
+/// The summary the student confirms for an upload.
+pub fn upload_summary(plan: &UploadPlan) -> String {
+    let mut s = format!(
+        "Upload {} ({} bytes) from {} to the Ans assignment \"{}\" ({}). It is not submitted yet; \
+         submitting is a separate step.",
+        plan.file_name, plan.size_bytes, plan.path, plan.title, plan.assignment_id
+    );
+    if !plan.existing.is_empty() {
+        let names: Vec<&str> = plan.existing.iter().map(|u| u.name.as_str()).collect();
+        s.push_str(&format!(" Already on Ans: {}.", names.join(", ")));
+    }
+    s
+}
+
+/// The summary the student confirms for a submit.
+pub fn submit_summary(plan: &SubmitPlan) -> String {
+    let names: Vec<&str> = plan.uploads.iter().map(|u| u.name.as_str()).collect();
+    format!(
+        "Submit the Ans assignment \"{}\" ({}) definitively with: {}. This cannot be undone.",
+        plan.title,
+        plan.assignment_id,
+        names.join(", ")
+    )
+}
+
+/// The `message` when confirmation is needed: what the agent must do.
+pub fn confirmation_message(tool: &str, ttl_secs: u64) -> String {
+    format!(
+        "Nothing was done yet. Show the student `summary` and ask for explicit approval. Only when \
+         they agree, call `{tool}` again with the same arguments and `confirm_token` (valid {} \
+         minute(s), once).",
+        ttl_secs.div_ceil(60)
+    )
 }

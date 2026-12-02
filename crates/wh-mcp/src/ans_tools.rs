@@ -1,18 +1,23 @@
 //! The Ans tools (spec §5). Reads use `with_session` (one silent re-login and retry); their
 //! results carry a `notice` when that re-login ended the student's Ans session in the browser.
+//! The writes (`ans_upload`, `ans_submit`) first read a preview, then need the student's
+//! confirmation (form or `confirm_token`), then run once (`with_session_once`).
 
 use std::path::{Path, PathBuf};
 
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{CallToolResult, ContentBlock, Resource};
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{schemars, tool, tool_router};
 use serde::Deserialize;
 use wh_ans::{AnsClient, Answer, Outcome, Phase};
 
 use crate::DynStore;
 use crate::ans_output::{
-    AssignmentOut, AssignmentsOutput, CoursesOutput, DownloadOutput, ResultOutput,
+    AssignmentOut, AssignmentsOutput, CoursesOutput, DownloadOutput, ResultOutput, SubmitOutput,
+    UploadOutput, WriteState, confirmation_message, submit_summary, upload_summary,
 };
+use crate::confirm::{self, Decision};
 use crate::errors::{ans_error_text, renewal_notice, session_error_text};
 use crate::server::WhServer;
 
@@ -46,6 +51,32 @@ pub struct DownloadArgs {
     pub dir: Option<String>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct UploadArgs {
+    /// The assignment id (from `ans_assignments`).
+    pub assignment: u64,
+    /// Absolute path of the local file to upload.
+    pub path: String,
+    /// From a `confirmation_required` result, only after the student agreed to its `summary`.
+    pub confirm_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SubmitArgs {
+    /// The assignment id (from `ans_assignments`).
+    pub assignment: u64,
+    /// From a `confirmation_required` result, only after the student agreed to its `summary`.
+    pub confirm_token: Option<String>,
+}
+
+/// How the student's confirmation came out.
+enum Confirmation {
+    Given,
+    Declined,
+    /// No form: a token was issued.
+    Token(String),
+}
+
 /// The upload id in `file`: digits, or a link containing `/uploads/{id}`.
 fn upload_id(file: &str) -> Option<u64> {
     let file = file.trim();
@@ -77,6 +108,34 @@ impl WhServer {
                 renewal,
             }) => Err(ans_error_text(&e, renewal)),
         }
+    }
+}
+
+impl WhServer {
+    /// The student's confirmation of the action `fingerprint`: the token passed back, else the
+    /// form, else a new token.
+    async fn confirmation(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+        tool: &str,
+        token: Option<&str>,
+        fingerprint: &str,
+        summary: &str,
+    ) -> Result<Confirmation, String> {
+        if let Some(token) = token {
+            self.inner
+                .confirms
+                .redeem(token, fingerprint)
+                .map_err(|e| e.text(tool))?;
+            return Ok(Confirmation::Given);
+        }
+        Ok(
+            match confirm::ask(ctx, summary, self.inner.opts.elicit_wait).await {
+                Decision::Confirmed => Confirmation::Given,
+                Decision::Declined => Confirmation::Declined,
+                Decision::NoForm => Confirmation::Token(self.inner.confirms.issue(fingerprint)),
+            },
+        )
     }
 }
 
@@ -210,6 +269,148 @@ impl WhServer {
         let mut result = CallToolResult::structured(value);
         result.content.push(ContentBlock::resource_link(link));
         Ok(result)
+    }
+
+    #[tool(
+        description = "Upload a local file to an open Ans assignment (it is NOT submitted; that \
+                       is `ans_submit`). Only when the student asks. The student confirms a \
+                       summary in a form; a client without forms gets `confirmation_required` \
+                       with a `summary` and a `confirm_token`: show the summary and call again \
+                       with the token only after the student explicitly agreed.",
+        annotations(
+            title = "Upload a file to Ans",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn ans_upload(
+        &self,
+        Parameters(args): Parameters<UploadArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<UploadOutput>, String> {
+        if !Path::new(&args.path).is_absolute() {
+            return Err(format!(
+                "`path` must be an absolute path, not {:?}",
+                args.path
+            ));
+        }
+        let ans = self.ans()?;
+        let (plan, mut notice) = self
+            .answer(
+                ans.plan_upload(args.assignment, Path::new(&args.path))
+                    .await,
+            )
+            .await?;
+        let summary = upload_summary(&plan);
+        let mut out = UploadOutput {
+            state: WriteState::Cancelled,
+            summary: summary.clone(),
+            plan: plan.clone(),
+            confirm_token: None,
+            expires_in_secs: None,
+            upload: None,
+            uploads: Vec::new(),
+            notice: None,
+            message: "The student did not confirm; nothing was uploaded.".into(),
+        };
+        let fingerprint = plan.fingerprint();
+        match self
+            .confirmation(
+                &ctx,
+                "ans_upload",
+                args.confirm_token.as_deref(),
+                &fingerprint,
+                &summary,
+            )
+            .await?
+        {
+            Confirmation::Given => {}
+            Confirmation::Declined => return Ok(Json(UploadOutput { notice, ..out })),
+            Confirmation::Token(token) => {
+                let ttl = self.inner.confirms.ttl().as_secs();
+                out.state = WriteState::ConfirmationRequired;
+                out.confirm_token = Some(token);
+                out.expires_in_secs = Some(ttl);
+                out.message = confirmation_message("ans_upload", ttl);
+                return Ok(Json(UploadOutput { notice, ..out }));
+            }
+        }
+        let (done, n) = self.answer(ans.upload(&plan).await).await?;
+        notice = notice.or(n);
+        out.state = WriteState::Done;
+        out.message = format!(
+            "Uploaded {} to \"{}\". It is not submitted yet: call `ans_submit` when the student \
+             wants to submit.",
+            done.upload.name, plan.title
+        );
+        out.upload = Some(done.upload);
+        out.uploads = done.uploads;
+        Ok(Json(UploadOutput { notice, ..out }))
+    }
+
+    #[tool(
+        description = "Submit an Ans assignment definitively with the files on its uploads page \
+                       (Ans' \"Inleveren\"; cannot be undone). Only when the student asks. The \
+                       student confirms a summary in a form; a client without forms gets \
+                       `confirmation_required` with a `summary` and a `confirm_token`: show the \
+                       summary and call again with the token only after the student explicitly \
+                       agreed.",
+        annotations(
+            title = "Submit an Ans assignment",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn ans_submit(
+        &self,
+        Parameters(args): Parameters<SubmitArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<SubmitOutput>, String> {
+        let ans = self.ans()?;
+        let (plan, mut notice) = self.answer(ans.plan_submit(args.assignment).await).await?;
+        let summary = submit_summary(&plan);
+        let mut out = SubmitOutput {
+            state: WriteState::Cancelled,
+            summary: summary.clone(),
+            plan: plan.clone(),
+            confirm_token: None,
+            expires_in_secs: None,
+            uploads: Vec::new(),
+            notice: None,
+            message: "The student did not confirm; nothing was submitted.".into(),
+        };
+        let fingerprint = plan.fingerprint();
+        match self
+            .confirmation(
+                &ctx,
+                "ans_submit",
+                args.confirm_token.as_deref(),
+                &fingerprint,
+                &summary,
+            )
+            .await?
+        {
+            Confirmation::Given => {}
+            Confirmation::Declined => return Ok(Json(SubmitOutput { notice, ..out })),
+            Confirmation::Token(token) => {
+                let ttl = self.inner.confirms.ttl().as_secs();
+                out.state = WriteState::ConfirmationRequired;
+                out.confirm_token = Some(token);
+                out.expires_in_secs = Some(ttl);
+                out.message = confirmation_message("ans_submit", ttl);
+                return Ok(Json(SubmitOutput { notice, ..out }));
+            }
+        }
+        let (done, n) = self.answer(ans.submit(&plan).await).await?;
+        notice = notice.or(n);
+        out.state = WriteState::Done;
+        out.message = format!("\"{}\" is submitted.", done.title);
+        out.uploads = done.uploads;
+        Ok(Json(SubmitOutput { notice, ..out }))
     }
 }
 
