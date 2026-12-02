@@ -166,10 +166,10 @@ Read-only unless marked ✍️ (requires confirmation).
 | | `login_wait`, `login_code` | Fallbacks for clients without tasks / elicitation |
 | | `status` | Account, per-source session state, expected expiry |
 | | `logout` | Clears session (keeps password unless asked) |
-| Overview | `whats_new(since?)` | New results (Ans + Osiris), announcements, messages, news, new assignments |
+| Overview | `whats_new(since?)` | New results (Ans + Osiris), announcements, messages, news, new assignments; per-source "last seen" markers |
 | | `deadlines(from?, to?)` | Ans + Brightspace assignments and calendar, merged and sorted |
 | | `schedule(from?, to?)` | Timetable from mijn.windesheim |
-| | `search(query, sources?)` | Local index over course content, files, assignments, announcements |
+| | `search(query, sources?)` | Local index over titles and file names of course content, folders, assignments, announcements |
 | Ans | `ans_assignments(course?, status?)` | |
 | | `ans_result(assignment)` | Points per criterion, chosen level, all level descriptions, teacher comments, files |
 | | `ans_download(file)` | Returns path or resource link |
@@ -366,6 +366,21 @@ Each phase gets its own implementation plan.
   kept on purpose, 2026-07-28 clients use `login_code` (§6.3.1); one Entra 2FA round per login (§6.3). Open: an
   MRTR (`InputRequiredResult`) code prompt for 2026-07-28 clients once clients support it.
 
+- Phase 5 plan (2026-12-02): `deadlines`, `whats_new` and `search` live in `wh-core` and read every
+  source on its own: a source (or one of its reads) that fails is reported in `sources` (`ok`,
+  `error`, `login_required`) and the others still answer; only an invalid argument fails the call.
+  Items share one shape (`source`, `kind`, `course`, `title`, `at` local time + `at_unix`,
+  `reference`, `also`). The same deadline in two sources (same minute, one title within the other
+  as whole words, ≥ 4 characters) is one item; a Brightspace calendar event linked to a listed
+  dropbox folder is dropped. `whats_new` keeps per-source "last seen" times and the listed Ans
+  assignment and Brightspace folder ids in `<state_dir>/whats_new.json` (a new id = a new
+  assignment; the first look only records; one week back the first time); `since` overrides and
+  leaves the markers alone. `search` indexes titles and file names only (no file is downloaded), in
+  `<state_dir>/search-index.json`, rebuilt per source after 30 minutes. Lock budget: reads run one
+  after the other (each takes the session lock once; no fan-out); the Ans assignment list (1 + one
+  lock per Ans course) and the Brightspace folder list are kept 2 minutes in the server process, so
+  `deadlines` and `whats_new` in one conversation read them once. Prompts `weekplanning(week?)`
+  and `feedback_samenvatting(course?, assignment?)` only name the tools and dates to use.
 - Phase 4 read probe (2026-12-02, mijn.windesheim GraphQL, queries only, one introspection): a wrong
   token answers HTTP 401 with an empty body; without `X-App-Version` the answer is only
   `extensions.whError` ("Je applicatie is verouderd"); GraphQL errors come with HTTP 200 and

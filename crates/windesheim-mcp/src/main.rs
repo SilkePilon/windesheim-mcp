@@ -1,6 +1,7 @@
 mod ans;
 mod bs;
 mod commands;
+mod cross;
 mod mijn;
 mod terminal;
 
@@ -62,6 +63,34 @@ enum Command {
     Mijn {
         #[command(subcommand)]
         command: MijnCommand,
+    },
+    /// Every deadline (Ans, Brightspace folders and calendar), default: the next 14 days
+    Deadlines {
+        /// First day (2026-12-02)
+        #[arg(long)]
+        from: Option<String>,
+        /// Last day, inclusive
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What is new since the last look (moves the "last seen" markers unless --since is given)
+    WhatsNew {
+        /// Look back to this date (2026-11-01) instead; the markers stay
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Search titles and file names of course content, folders, assignments and announcements
+    Search {
+        query: String,
+        /// Only this source (ans, brightspace, mijn); may be repeated
+        #[arg(long = "source", value_parser = cross::parse_source)]
+        sources: Vec<wh_core::Origin>,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -283,6 +312,13 @@ fn main() -> ExitCode {
                 MijnCommand::Results { course, json } => mijn::results(course, json).await,
                 MijnCommand::News { kind, since, json } => mijn::news(kind, since, json).await,
             },
+            Some(Command::Deadlines { from, to, json }) => cross::deadlines(from, to, json).await,
+            Some(Command::WhatsNew { since, json }) => cross::whats_new(since, json).await,
+            Some(Command::Search {
+                query,
+                sources,
+                json,
+            }) => cross::search(query, sources, json).await,
         }
     })
 }
@@ -517,6 +553,71 @@ mod tests {
         assert!(Cli::try_parse_from(["windesheim-mcp", "mijn", "progress", "--json"]).is_ok());
         assert!(
             Cli::try_parse_from(["windesheim-mcp", "mijn", "results", "--course", "BC1"]).is_ok()
+        );
+    }
+
+    #[test]
+    fn parses_the_cross_source_commands() {
+        let cli =
+            Cli::try_parse_from(["windesheim-mcp", "deadlines", "--to", "2026-12-31"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Deadlines {
+                from: None,
+                to: Some("2026-12-31".into()),
+                json: false
+            })
+        );
+        let cli = Cli::try_parse_from(["windesheim-mcp", "whats-new", "--json"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::WhatsNew {
+                since: None,
+                json: true
+            })
+        );
+        let cli = Cli::try_parse_from([
+            "windesheim-mcp",
+            "search",
+            "ip plan",
+            "--source",
+            "bs",
+            "--source",
+            "ans",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Search {
+                query: "ip plan".into(),
+                sources: vec![wh_core::Origin::Brightspace, wh_core::Origin::Ans],
+                json: false
+            })
+        );
+        assert!(
+            Cli::try_parse_from(["windesheim-mcp", "search", "x", "--source", "outlook"]).is_err()
+        );
+    }
+
+    #[test]
+    fn cross_source_text_cannot_steer_the_terminal() {
+        use wh_core::{Item, Kind, Origin};
+        let out = cross::render_items(&[Item {
+            source: Origin::Ans,
+            kind: Kind::Assignment,
+            course: Some("BC1".into()),
+            title: "DP18\u{1b}[2J IP Plan".into(),
+            at: Some("2026-12-15T17:00".into()),
+            at_unix: None,
+            starts_at: None,
+            detail: None,
+            reference: "ans:assignment/1947974".into(),
+            url: None,
+            also: vec![],
+        }]);
+        assert_eq!(
+            out,
+            "  2026-12-15 17:00  ans          DP18 [2J IP Plan (BC1)  ans:assignment/1947974\n"
         );
     }
 

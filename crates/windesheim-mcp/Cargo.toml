@@ -14,6 +14,7 @@ wh-mcp.workspace = true
 wh-ans.workspace = true
 wh-brightspace.workspace = true
 wh-mijn.workspace = true
+wh-core.workspace = true
 url.workspace = true
 serde.workspace = true
 tokio.workspace = true
