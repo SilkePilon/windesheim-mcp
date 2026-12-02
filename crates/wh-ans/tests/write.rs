@@ -660,7 +660,6 @@ async fn more_refusals_before_anything_is_sent() {
     let base = server.uri();
     let dir = tempfile::tempdir().unwrap();
     let file = local_file(dir.path(), "a.pdf", b"x");
-    let quoted = local_file(dir.path(), "a\"b.pdf", b"x");
 
     // size limit
     let small = fixture("uploads_open.html", &base)
@@ -677,17 +676,21 @@ async fn more_refusals_before_anything_is_sent() {
         matches!(err, AnsError::Refused(ref m) if m.contains("at most 0 MiB")),
         "{err}"
     );
-    // a name multipart escaping would get wrong
-    let err = c
-        .plan_upload(1947976, &quoted)
-        .await
-        .unwrap()
-        .result
-        .unwrap_err();
-    assert!(
-        matches!(err, AnsError::Refused(ref m) if m.contains("quote")),
-        "{err}"
-    );
+    // a name multipart escaping would get wrong (Windows does not allow `"` in file names)
+    #[cfg(unix)]
+    {
+        let quoted = local_file(dir.path(), "a\"b.pdf", b"x");
+        let err = c
+            .plan_upload(1947976, &quoted)
+            .await
+            .unwrap()
+            .result
+            .unwrap_err();
+        assert!(
+            matches!(err, AnsError::Refused(ref m) if m.contains("quote")),
+            "{err}"
+        );
+    }
 
     // no upload form
     let server2 = MockServer::start().await;
