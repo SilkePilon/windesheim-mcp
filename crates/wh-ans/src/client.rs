@@ -125,6 +125,20 @@ fn most(a: Renewal, b: Renewal) -> Renewal {
     }
 }
 
+/// `e`, reporting `earlier` too (the renewal of a previous call of the same tool): a silent Ans
+/// re-login is never lost because a later step failed.
+fn after_renewal(e: SessionError, earlier: Renewal) -> SessionError {
+    let renewal = most(e.renewal(), earlier);
+    if renewal == e.renewal() {
+        return e;
+    }
+    let source = match e {
+        SessionError::AfterRenewal { source, .. } => source,
+        other => Box::new(other),
+    };
+    SessionError::AfterRenewal { renewal, source }
+}
+
 impl<S: SecretStore + 'static> AnsClient<S> {
     pub fn new(manager: Arc<SessionManager<S>>) -> Self {
         Self {
@@ -270,7 +284,11 @@ impl<S: SecretStore + 'static> AnsClient<S> {
         };
         let mut all = Vec::new();
         for id in ids {
-            let answer = self.assignments(id).await?;
+            // a failing later course must still report the re-login of an earlier call
+            let answer = self
+                .assignments(id)
+                .await
+                .map_err(|e| after_renewal(e, renewal))?;
             renewal = most(renewal, answer.renewal);
             match answer.result {
                 Ok(list) => all.extend(list),

@@ -445,3 +445,36 @@ async fn assignments_by_course_name_or_id() {
         "{err}"
     );
 }
+
+#[tokio::test]
+async fn a_relogin_is_still_reported_when_a_later_course_fails() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    // the course list needs a silent Ans re-login, then the assignments page loops
+    Mock::given(method("GET"))
+        .and(path("/universities/178/courses"))
+        .respond_with(redirect("/users/sign_in?reason=session_limited"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    page(
+        &server,
+        "/universities/178/courses",
+        fixture("courses.html", &base),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{COURSE}/assignments")))
+        .respond_with(redirect(&format!("{COURSE}/assignments")))
+        .mount(&server)
+        .await;
+    silent_relogin(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let err = client(&server, dir.path())
+        .find_assignments(None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err.root(), SessionError::Http(_)), "{err:?}");
+    assert_eq!(err.renewal(), Renewal::SilentAnsRelogin);
+}

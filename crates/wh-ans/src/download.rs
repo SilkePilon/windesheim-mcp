@@ -162,22 +162,20 @@ fn random_u64() -> u64 {
 }
 
 /// A new temporary file in `dir` for the download of `name`: `.<name>.part-<random>`, mode 0600.
-/// The guard exists before the file does, so a cancellation during the open cannot leak it.
-async fn create_part(dir: &Path, name: &str) -> std::io::Result<(tokio::fs::File, Partial)> {
+/// The file is created synchronously (one short `open`, no `.await`), so no cancellation can fall
+/// between its creation and its guard: a `tokio::fs` open runs on a blocking thread that would go
+/// on (and create the file) after the guard was dropped.
+fn create_part(dir: &Path, name: &str) -> std::io::Result<(tokio::fs::File, Partial)> {
     for _ in 0..100 {
         let part = dir.join(format!(".{name}.part-{:016x}", random_u64()));
-        let mut guard = Partial(Some(part.clone()));
-        let mut options = tokio::fs::OpenOptions::new();
+        let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
-        options.mode(0o600);
-        match options.open(&part).await {
-            Ok(file) => return Ok((file, guard)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // not ours: never delete it
-                guard.0 = None;
-                continue;
-            }
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&part) {
+            Ok(file) => return Ok((tokio::fs::File::from_std(file), Partial(Some(part)))),
+            // not ours: never delete it
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
@@ -242,6 +240,13 @@ fn publish_without_links(
 /// Removes the temporary file when dropped: after an error, and when the download future is
 /// dropped (cancelled). A published file has already been linked under its own name.
 struct Partial(Option<PathBuf>);
+
+impl Partial {
+    /// The temporary file.
+    fn path(&self) -> &Path {
+        self.0.as_deref().unwrap_or(Path::new(""))
+    }
+}
 
 impl Drop for Partial {
     fn drop(&mut self) {
@@ -317,7 +322,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                 Ok(dir) => dir,
                 Err(e) => return Ok(Err(io(e))),
             };
-            let (mut file, partial) = match create_part(&dir, &file_name).await {
+            let (mut file, partial) = match create_part(&dir, &file_name) {
                 Ok(created) => created,
                 Err(e) => return Ok(Err(io(e))),
             };
@@ -349,11 +354,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                 };
             }
             drop(file);
-            let path = match publish(
-                partial.0.as_deref().unwrap_or(Path::new("")),
-                &dir,
-                &file_name,
-            ) {
+            let path = match publish(partial.path(), &dir, &file_name) {
                 Ok(path) => path,
                 Err(e) => return Ok(Err(io(e))),
             };
@@ -446,6 +447,29 @@ mod tests {
         // the cut would leave "… " before ".pdf": that space is removed
         let name = format!("{} b.pdf", "a".repeat(175));
         assert_eq!(safe_file_name(&name), format!("{}.pdf", "a".repeat(175)));
+    }
+
+    #[test]
+    fn a_part_file_is_private_and_removed_with_its_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, partial) = create_part(dir.path(), "x.pdf").unwrap();
+        drop(file);
+        let path = partial.path().to_owned();
+        assert!(path.starts_with(dir.path()));
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".x.pdf.part-")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        drop(partial);
+        assert!(!path.exists());
     }
 
     #[test]
