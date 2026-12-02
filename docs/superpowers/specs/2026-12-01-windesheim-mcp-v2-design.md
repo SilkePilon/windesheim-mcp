@@ -24,7 +24,7 @@ mijn.windesheim.nl, plus a small set of confirmed write actions.
 | Language | Rust (edition 2024), single static binary per OS |
 | Browser | None. Everything over HTTP (verified in a spike, §3) |
 | Sources | Ans, Brightspace, mijn.windesheim.nl. **Outlook excluded** (§3.5) |
-| Write actions | Ans upload + submit, Brightspace submit, mark announcements read; all confirmed |
+| Write actions | Ans upload + submit, Brightspace submit; all confirmed (mark announcements read: dropped, §10) |
 | UI screens (MCP Apps) | Removed. Text + structured JSON only |
 | Personal vault sync | Not in the server. Scripts use the CLI mirror (§6.4) |
 | Multiple AI clients | Shared encrypted session on disk with a file lock; no daemon |
@@ -34,7 +34,7 @@ mijn.windesheim.nl, plus a small set of confirmed write actions.
 
 ### Non-goals
 
-Other schools; Outlook/mail; Teams; any action that changes data other than the four confirmed write actions; a GUI.
+Other schools; Outlook/mail; Teams; any action that changes data other than the confirmed write actions; a GUI.
 
 ## 2. Standards and dependencies
 
@@ -46,7 +46,7 @@ Features used:
 
 | Feature | Use |
 |---|---|
-| Tool annotations | `readOnlyHint` on all reads; `destructiveHint` on `ans_submit`; `idempotentHint` where true |
+| Tool annotations | `readOnlyHint` on all reads; `destructiveHint` on `ans_submit` and `bs_submit`; `idempotentHint` where true |
 | `outputSchema` + `structuredContent` (`Json<T>`) | Every tool returns typed JSON plus a short text summary |
 | Elicitation (form mode) | Confirmation of write actions; entering a 6-digit 2FA code |
 | Tasks extension | `login` (waits for Authenticator), large downloads, building the search index |
@@ -175,9 +175,9 @@ Read-only unless marked ✍️ (requires confirmation).
 | | `ans_download(file)` | Returns path or resource link |
 | | ✍️ `ans_upload(assignment, path)` | |
 | | ✍️ `ans_submit(assignment)` | `destructiveHint` |
-| Brightspace | `bs_courses`, `bs_content(course, path?)`, `bs_download(item)` | |
-| | `bs_assignments(course?)`, `bs_grades(course?)`, `bs_announcements(course?, unread?)`, `bs_calendar(from?, to?)` | |
-| | ✍️ `bs_submit(assignment, path)`, ✍️ `bs_mark_read(announcement)` | |
+| Brightspace | `bs_courses(all?)`, `bs_content(course, path?)`, `bs_download(item, dir?)` | `item`: the `download` reference the read tools give |
+| | `bs_assignments(course?)`, `bs_grades(course?)`, `bs_announcements(course?, since?)`, `bs_calendar(from?, to?)` | No read state in Valence, so `since` instead of `unread` |
+| | ✍️ `bs_submit(course, folder, path)` | `destructiveHint`: a student cannot withdraw a submission |
 | mijn | `study_progress`, `official_results`, `mijn_news` | `mijn_news` = news + announcements + personal messages |
 | Prompts | `weekplanning`, `feedback_samenvatting` | |
 
@@ -331,7 +331,21 @@ Each phase gets its own implementation plan.
   Ans-only content); write confirmation without a form uses a code on the student's screen only, and refuses
   when no notification can be shown.
 
-- `bs_submit`: confirm the Valence dropbox submission endpoint works with session cookies (needs XSRF token?).
+- `bs_submit` (phase 3 plan, 2026-12-02, designed from the Valence reference; never run live): `POST
+  /d2l/api/le/1.98/{ou}/dropbox/folders/{folder}/submissions/mysubmissions/` as `multipart/mixed` (a JSON
+  `RichText` part, then the file part with `name=""`), with the session's cookies and `X-Csrf-Token`
+  from `GET /d2l/lp/auth/xsrf-tokens` (`referrerToken`; undocumented, what Brightspace's own pages use
+  for calls other than GET). Runs once under the session lock; refused before the POST when the folder
+  is not open (availability dates), is a group folder (not supported yet: one submission for the whole
+  group), takes no files, allows one submission and has one, or limits file
+  types the file does not match; 400/403/404/405/413 on the POST are refusals (nothing created), any
+  other failure from the POST on is "unconfirmed" (check `bs_assignments`). Write flows are tested against a mock server
+  only; they are verified on the student's first real use, always behind a confirmation (no live submit
+  check is run). Group-folder submissions are not supported yet.
+- `bs_mark_read` dropped (2026-12-02): Valence has no read or unread state for news items. It has
+  `POST …/news/{id}/dismiss` and `…/restore` (hide an item from the student's list), which is not
+  "read"; a `bs_dismiss` tool can be added if Silke wants it. `bs_announcements` takes `since` instead
+  of `unread`.
 - `sources` enum values for `schedule` and which personal-message query arguments are required (`userMessages`
   needs `windesheimId`).
 - Exact ADFS SSO lifetime: full login at 2026-12-01 21:52; re-check `windesheim-mcp status` after several hours
@@ -348,6 +362,17 @@ Each phase gets its own implementation plan.
   kept on purpose, 2026-07-28 clients use `login_code` (§6.3.1); one Entra 2FA round per login (§6.3). Open: an
   MRTR (`InputRequiredResult`) code prompt for 2026-07-28 clients once clients support it.
 
+- Phase 3 read probe (2026-12-02, 24 GET requests, no login, no write): the enrollments list has 3 org
+  units: the organization (type 1), one course offering (type 3, "Basisconcepten ICT 1 (26/27)") and the
+  class group (type 4). So `orgUnitTypeId=3` is right: the student has one course (the whole first
+  year). `myGradeValues` in that course and `lp/courses/{id}` answer 403 with the text body
+  `Forbidden` while `whoami` works; `outypes` answers 403 JSON "Not Authorized". A 403 is therefore
+  checked against `whoami` before it counts as a lost session. A file topic answers 200 directly with
+  `Content-Disposition` (no redirect, also for `text/html` files), so downloads send the request with
+  the cookies under the lock and stream the body after it. The server supports `lp` ≤ 1.64 and `le` ≤
+  1.100; `le` 1.98 adds a folder's `SubmissionsRule` (spelled with an `s`, value 2 = keep all in every
+  folder); content, calendar and submissions are the same at 1.92 and 1.98. News was empty, folders have
+  no availability dates, `AllowableFileType` 0. Fixtures: `crates/wh-brightspace/tests/fixtures/`.
 - Read probe with the v2 session (2026-12-01, GET/GraphQL only), findings for phases 2–4:
   - Ans: assignments, `/my/results`, `/my/schedule`, `/results/{id}` with grading pages and files, and
     `/uploads/{id}/download` all work over HTTP.

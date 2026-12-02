@@ -3,8 +3,8 @@
 Rust rewrite of windesheim-mcp: a browser-free MCP server that gives AI agents access to your own Windesheim
 data on Ans, Brightspace and mijn.windesheim.nl.
 
-Status: phase 2b (login with every 2FA variant, session, CLI, MCP server with session and Ans
-tools). Not ready for use yet; the Python version is tagged `v1`.
+Status: phase 3 (login with every 2FA variant, session, CLI, MCP server with session, Ans and
+Brightspace tools). Not ready for use yet; the Python version is tagged `v1`.
 
 Design: [docs/superpowers/specs/2026-12-01-windesheim-mcp-v2-design.md](docs/superpowers/specs/2026-12-01-windesheim-mcp-v2-design.md)
 
@@ -38,7 +38,9 @@ or in a JSON client config:
 Tools: `login`, `login_wait`, `login_code`, `status`, `logout`; Ans: `ans_courses`,
 `ans_assignments`, `ans_result`, `ans_download`, and the confirmed writes `ans_upload` and
 `ans_submit` (the student confirms a summary in a form, or, without form support, reads a
-confirmation code from a desktop notification and gives it to the agent as `confirm_token`).
+confirmation code from a desktop notification and gives it to the agent as `confirm_token`);
+Brightspace: `bs_courses`, `bs_content`, `bs_assignments`, `bs_grades`, `bs_announcements`,
+`bs_calendar`, `bs_download`, and the confirmed write `bs_submit` (a dropbox submission).
 
 ### Ans from the command line
 
@@ -50,14 +52,28 @@ confirmation code from a desktop notification and gives it to the agent as `conf
 `--json` prints the same JSON as the MCP tool. Uploading and submitting are MCP-only (they need the
 confirmation step).
 
+### Brightspace from the command line
+
+    cargo run -p windesheim-mcp -- bs courses
+    cargo run -p windesheim-mcp -- bs content 202642 --path "Casusinformatie"
+    cargo run -p windesheim-mcp -- bs assignments --json
+    cargo run -p windesheim-mcp -- bs grades
+    cargo run -p windesheim-mcp -- bs announcements --since 2026-11-01
+    cargo run -p windesheim-mcp -- bs calendar --from 2026-12-01 --to 2026-12-31
+    cargo run -p windesheim-mcp -- bs download topic/202642/1698579 --dir ~/Downloads
+
+Files are named by the `download` reference the other commands print. Submitting is MCP-only.
+
 ### Live tests
 
 Read-only, need a prior login:
 
     cargo test -p wh-session --features live --test live -- --nocapture
     cargo test -p wh-ans --features live --test live -- --nocapture
+    cargo test -p wh-brightspace --features live --test live -- --nocapture
 
-No automated test ever sends a write request to Ans; uploads and submits are tested against
-a mock server only; they are verified on the student's first real use, always behind a confirmation.
+No automated test ever sends a write request to Ans or Brightspace; uploads and submits are tested
+against a mock server only; they are verified on the student's first real use, always behind a
+confirmation. Group-folder submissions on Brightspace are not supported yet (`bs_submit` refuses them).
 
 Unofficial student project. Not affiliated with or endorsed by Windesheim, Ans or D2L.
