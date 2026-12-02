@@ -622,7 +622,14 @@ async fn a_stalled_object_store_is_cut_off_and_nothing_is_announced() {
     let started = std::time::Instant::now();
     let err = c.upload(&plan).await.unwrap().result.unwrap_err();
     assert!(started.elapsed() < std::time::Duration::from_secs(4));
-    assert!(unconfirmed(err).contains("safe"));
+    // nothing reached Ans: trying again is safe, so this is a refusal, not "unconfirmed"
+    let AnsError::Refused(m) = err else {
+        panic!("not Refused: {err}")
+    };
+    assert!(
+        m.contains("nothing was registered") && m.contains("safe"),
+        "{m}"
+    );
     assert_eq!(requests(&server, "POST", "/uploads").await.len(), 0);
 }
 
@@ -853,4 +860,177 @@ async fn a_submit_plan_names_the_course() {
         plan.course.as_deref(),
         Some("TN ICT Propedeuse BC1 september 26/27")
     );
+}
+
+#[tokio::test]
+async fn the_object_store_gets_no_ans_cookie_or_csrf_header() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    uploads_page(
+        &server,
+        fixture("uploads_open.html", &base),
+        2,
+        ready_with(&base, "verslag.pdf"),
+    )
+    .await;
+    mount_store_and_ans(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"%PDF synthetic");
+    let c = client(&server, dir.path());
+    let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    c.upload(&plan).await.unwrap().result.unwrap();
+    let store = requests(&server, "POST", OBJECT).await;
+    assert_eq!(store.len(), 1);
+    assert!(
+        store[0].headers.get("cookie").is_none(),
+        "{:?}",
+        store[0].headers
+    );
+    assert!(store[0].headers.get("x-csrf-token").is_none());
+    // Ans itself is told with the session and its CSRF token
+    let notice = requests(&server, "POST", "/uploads").await;
+    assert!(notice[0].headers.get("cookie").is_some());
+}
+
+#[tokio::test]
+async fn another_call_runs_while_an_upload_streams() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    uploads_page(
+        &server,
+        fixture("uploads_open.html", &base),
+        2,
+        ready_with(&base, "verslag.pdf"),
+    )
+    .await;
+    common::page(
+        &server,
+        "/universities/178/courses",
+        fixture("courses.html", &base),
+    )
+    .await;
+    // a slow object store
+    Mock::given(method("POST"))
+        .and(path(OBJECT))
+        .respond_with(ResponseTemplate::new(201).set_delay(std::time::Duration::from_secs(3)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    mount_store_and_ans(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"%PDF synthetic");
+    let c = client(&server, dir.path()).with_transfer_idle(std::time::Duration::from_secs(20));
+    let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    let uploading = c.clone();
+    let task = tokio::spawn(async move { uploading.upload(&plan).await });
+    let started = std::time::Instant::now();
+    while requests(&server, "POST", OBJECT).await.is_empty() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "no upload"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let courses = tokio::time::timeout(std::time::Duration::from_secs(2), c.courses(None))
+        .await
+        .expect("courses() waited for the upload's session lock")
+        .unwrap()
+        .result
+        .unwrap();
+    assert!(!courses.is_empty());
+    assert!(!task.is_finished());
+    let done = task.await.unwrap().unwrap().result.unwrap();
+    assert_eq!(done.upload.name, "verslag.pdf");
+}
+
+#[tokio::test]
+async fn an_unreachable_object_store_is_refused_and_retry_is_safe() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    // a port nothing listens on
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    };
+    let page = fixture("uploads_open.html", &base)
+        .replace(&format!("{base}/ans/"), &format!("http://{closed}/ans/"));
+    uploads_page(&server, page.clone(), 2, page).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"x");
+    let c = client(&server, dir.path());
+    let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    let err = c.upload(&plan).await.unwrap().result.unwrap_err();
+    let AnsError::Refused(m) = err else {
+        panic!("not Refused: {err}")
+    };
+    assert!(m.contains("safe"), "{m}");
+    assert_eq!(requests(&server, "POST", "/uploads").await.len(), 0);
+}
+
+#[tokio::test]
+async fn an_upload_form_with_user_info_in_its_action_is_refused() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let host = base.trim_start_matches("http://");
+    let page = fixture("uploads_open.html", &base).replace(
+        &format!("{base}/ans/"),
+        &format!("http://user:secret@{host}/ans/"),
+    );
+    uploads_page(&server, page.clone(), 2, page).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"x");
+    let err = client(&server, dir.path())
+        .plan_upload(1947976, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(matches!(err, AnsError::Refused(_)), "{err}");
+    assert!(!err.to_string().contains("secret"), "{err}");
+}
+
+#[tokio::test]
+async fn a_huge_size_limit_does_not_overflow() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let page = fixture("uploads_open.html", &base).replace(
+        r#"data-js-size-limit="1024""#,
+        &format!(r#"data-js-size-limit="{}""#, u64::MAX),
+    );
+    uploads_page(&server, page.clone(), 1, page).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"x");
+    let plan = client(&server, dir.path())
+        .plan_upload(1947976, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(plan.size_bytes, 1);
+}
+
+#[tokio::test]
+async fn a_single_file_assignment_says_so_in_the_plan() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let ready = fixture("uploads_ready.html", &base);
+    uploads_page(&server, ready.clone(), 1, ready.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"x");
+    let c = client(&server, dir.path());
+    let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    assert!(plan.single_file);
+    assert_eq!(plan.existing[0].name, "concept-versie.pdf");
+
+    let server = MockServer::start().await;
+    let many = fixture("uploads_ready.html", &server.uri())
+        .replace(r#"data-js-multiple="false""#, r#"data-js-multiple="true""#);
+    uploads_page(&server, many.clone(), 1, many).await;
+    let plan = client(&server, dir.path())
+        .plan_upload(1947976, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert!(!plan.single_file);
 }

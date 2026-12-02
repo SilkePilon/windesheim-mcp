@@ -277,6 +277,9 @@ pub struct Dropzone {
     pub blocked_extensions: Vec<String>,
     /// Where Ans is told about the upload (`data-url`; default `/uploads`).
     pub upload_url: Option<String>,
+    /// `data-js-multiple`: whether the assignment takes more than one file (`None` when Ans
+    /// does not say).
+    pub multiple: Option<bool>,
 }
 
 impl Dropzone {
@@ -394,6 +397,10 @@ pub struct UploadPlan {
     pub file_id: Option<String>,
     /// Files already on the uploads page.
     pub existing: Vec<Upload>,
+    /// Ans marks the assignment as taking one file (`data-js-multiple="false"`): with a file
+    /// already there, the new one is meant to replace it.
+    #[serde(default)]
+    pub single_file: bool,
 }
 
 impl UploadPlan {

@@ -195,7 +195,17 @@ pub fn upload_summary(plan: &UploadPlan) -> String {
     );
     if !plan.existing.is_empty() {
         let names: Vec<String> = plan.existing.iter().map(|u| quoted(&u.name)).collect();
-        s.push_str(&format!(" Already on Ans: {}.", names.join(", ")));
+        if plan.single_file {
+            // Ans' page script does not enforce one file (it reads no `data-js-multiple`), so
+            // what Ans does with the old file is not certain
+            s.push_str(&format!(
+                " Ans takes one file for this assignment: this replaces {} (if Ans keeps both, \
+                 remove the old file in Ans before submitting).",
+                names.join(", ")
+            ));
+        } else {
+            s.push_str(&format!(" Already on Ans: {}.", names.join(", ")));
+        }
     }
     s
 }
@@ -226,6 +236,43 @@ pub fn confirmation_message(tool: &str, ttl_secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan(single_file: bool, existing: &[&str]) -> UploadPlan {
+        UploadPlan {
+            assignment_id: 1,
+            title: "DP19".into(),
+            course: Some("BC1".into()),
+            path: "/home/s/verslag.pdf".into(),
+            file_name: "verslag.pdf".into(),
+            size_bytes: 3,
+            modified: "0".into(),
+            file_id: None,
+            existing: existing
+                .iter()
+                .enumerate()
+                .map(|(i, n)| wh_ans::Upload {
+                    upload_id: i as u64,
+                    name: (*n).into(),
+                    uploaded_at: None,
+                })
+                .collect(),
+            single_file,
+        }
+    }
+
+    #[test]
+    fn a_single_file_assignment_says_what_is_replaced() {
+        let s = upload_summary(&plan(true, &["concept-versie.pdf"]));
+        assert!(s.contains(r#"this replaces "concept-versie.pdf""#), "{s}");
+        let s = upload_summary(&plan(false, &["concept-versie.pdf"]));
+        assert!(!s.contains("replaces"), "{s}");
+        assert!(
+            s.contains(r#"Already on Ans: "concept-versie.pdf"."#),
+            "{s}"
+        );
+        let s = upload_summary(&plan(true, &[]));
+        assert!(!s.contains("replaces"), "{s}");
+    }
 
     #[test]
     fn ans_text_is_quoted_and_escaped() {

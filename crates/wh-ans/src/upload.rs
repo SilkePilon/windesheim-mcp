@@ -12,7 +12,12 @@
 //! Submitting posts the page's `…/ready` form with its own `authenticity_token`, then reads the
 //! page again: it must show `Ingeleverd`.
 //!
-//! Previews (`plan_*`) only read. The writes run once ([`SessionManager::with_session_once`]): when
+//! Previews (`plan_*`) only read. An upload holds the session lock only for its Ans steps: step 1
+//! is a read (`with_session`), step 2 goes to the object store outside the lock with a client
+//! without cookies (the form's own signature authorises it; the action must pass
+//! [`TransferPolicy`]), and steps 3 and 4 run once ([`SessionManager::with_session_once`]). A
+//! failure before step 3 sent nothing to Ans and is [`AnsError::Refused`] (trying again is safe);
+//! any failure from step 3 on is [`AnsError::Unconfirmed`]. A submit runs once as a whole: when
 //! Ans had ended the session, the session is renewed and the write is not repeated.
 //!
 //! [`SessionManager::with_session_once`]: wh_session::SessionManager::with_session_once
@@ -24,14 +29,15 @@ use reqwest::multipart::{Form, Part};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 use url::Url;
-use wh_http::files::{progress_body, send_idle};
+use wh_http::files::{TransferPolicy, progress_body, send_idle, transfer_client};
 use wh_http::{HttpError, Page};
-use wh_session::{Renewal, SecretStore, SessionError, Site};
+use wh_session::{Renewal, SecretStore, SessionError, Site, most};
 
 use crate::client::{AnsClient, Answer, Outcome, Step, ans_try, ans_url, checked, get};
 use crate::error::AnsError;
 use crate::model::{
-    Dropzone, SubmitDone, SubmitPlan, UploadDone, UploadPlan, UploadState, UploadsPage,
+    Dropzone, Secret, SubmitDone, SubmitPlan, Upload, UploadDone, UploadPlan, UploadState,
+    UploadsPage,
 };
 use crate::{parse, when};
 
@@ -52,14 +58,13 @@ pub fn object_file_name(name: &str, with_timestamp: bool, unix_millis: u64) -> S
 }
 
 /// The object key Ans records: the form action's path without the leading `/` and the
-/// `<bucket>/` prefix, plus the object's file name.
+/// `<bucket>/` prefix, plus the object's file name. `None` when the path does not start with the
+/// bucket (Ans' script would then cut the bucket from the middle of the path: not guessed at).
 pub fn object_key(action: &str, bucket: &str, object_name: &str) -> Option<String> {
     let url = Url::parse(action).ok()?;
     let path = url.path().trim_start_matches('/');
-    Some(format!(
-        "{}{object_name}",
-        path.replacen(&format!("{bucket}/"), "", 1)
-    ))
+    let rest = path.strip_prefix(&format!("{bucket}/"))?;
+    Some(format!("{rest}{object_name}"))
 }
 
 /// A random UUID v4, like Dropzone's `file.upload.uuid`.
@@ -227,8 +232,30 @@ fn after_write<T>(step: Step<T>, what: &str) -> Step<T> {
     Ok(Err(AnsError::Unconfirmed(format!("{what}: {cause}"))))
 }
 
+/// The upload form's action must be a transfer target ([`TransferPolicy`] of Ans' origin):
+/// https (or the test server's scheme), no user info, no internal address.
+fn check_action(action: &str, ans: &Url) -> Result<Url, AnsError> {
+    let url = Url::parse(action).map_err(|_| AnsError::SiteChanged {
+        page: "uploads",
+        detail: "the upload form's action is not a URL".into(),
+        url: String::new(),
+        dump: None,
+    })?;
+    TransferPolicy::for_origin(ans).check(&url).map_err(|why| {
+        AnsError::Refused(format!(
+            "Ans' upload form posts to {why}; nothing was uploaded"
+        ))
+    })?;
+    Ok(url)
+}
+
 /// The page's upload form, when an upload of `name` (`size` bytes) is possible.
-fn upload_form<'p>(page: &'p UploadsPage, name: &str, size: u64) -> Result<&'p Dropzone, AnsError> {
+fn upload_form<'p>(
+    page: &'p UploadsPage,
+    name: &str,
+    size: u64,
+    ans: &Url,
+) -> Result<&'p Dropzone, AnsError> {
     if page.state == UploadState::Submitted {
         return Err(AnsError::Refused(format!(
             "\"{}\" is already submitted; Ans takes no more files",
@@ -250,12 +277,13 @@ fn upload_form<'p>(page: &'p UploadsPage, name: &str, size: u64) -> Result<&'p D
         )));
     }
     if let Some(limit) = dz.size_limit_mb
-        && size > limit * 1024 * 1024
+        && size > limit.saturating_mul(1024 * 1024)
     {
         return Err(AnsError::Refused(format!(
             "the file is {size} bytes; Ans accepts at most {limit} MiB"
         )));
     }
+    check_action(&dz.action, ans)?;
     Ok(dz)
 }
 
@@ -283,6 +311,142 @@ fn submit_form(page: &UploadsPage) -> Result<&crate::model::ReadyForm, AnsError>
         )));
     }
     Ok(ready)
+}
+
+/// What an upload needs from the uploads page (read under the session lock).
+struct Prepared {
+    /// The object store's form post: the checked action and the hidden fields.
+    action: Url,
+    fields: Vec<(String, Secret)>,
+    object_name: String,
+    mime: String,
+    bucket: String,
+    key: String,
+    /// `data-params`, sent as `upload[…]`.
+    params: Vec<(String, String)>,
+    /// Where Ans is told about the file (checked to be on Ans).
+    target: Url,
+    /// Where the object store transfer may go (from Ans' origin).
+    policy: TransferPolicy,
+    csrf: Secret,
+    /// The files on the page before the upload.
+    before: Vec<Upload>,
+}
+
+impl Prepared {
+    /// The fields of `POST /uploads`, like Ans' script.
+    fn notice(&self, name: &str, size: u64) -> Vec<(String, String)> {
+        let mut fields: Vec<(String, String)> = self
+            .params
+            .iter()
+            .map(|(k, v)| (format!("upload[{k}]"), v.clone()))
+            .collect();
+        fields.extend([
+            ("upload[bucket]".to_owned(), self.bucket.clone()),
+            ("upload[file_name]".to_owned(), name.to_owned()),
+            ("upload[key]".to_owned(), self.key.clone()),
+            ("upload[file_size]".to_owned(), size.to_string()),
+            ("upload[file_content_type]".to_owned(), self.mime.clone()),
+            ("uuid".to_owned(), uuid_v4()),
+        ]);
+        fields
+    }
+}
+
+/// Everything step 2 and 3 need, when an upload of `name` (`size` bytes) is possible.
+fn prepare(page: UploadsPage, name: &str, size: u64, site: &Site) -> Result<Prepared, AnsError> {
+    let dz = upload_form(&page, name, size, &site.origin())?;
+    // checked by `upload_form`; parsed here
+    let action = check_action(&dz.action, &site.origin())?;
+    // the parser requires the token with an upload form
+    let csrf = page.csrf_token.clone().unwrap_or(Secret(String::new()));
+    let bucket = dz.field("bucket").unwrap_or_default().to_owned();
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let object_name = object_file_name(name, dz.with_timestamp, millis);
+    let Some(key) = object_key(&dz.action, &bucket, &object_name) else {
+        return Err(AnsError::SiteChanged {
+            page: "uploads",
+            detail: "the upload form's action does not start with its bucket".into(),
+            url: String::new(),
+            dump: None,
+        });
+    };
+    let mime = mime_guess::from_path(name)
+        .first_raw()
+        .unwrap_or("")
+        .to_owned();
+    // where Ans is told about the file: checked before anything is sent
+    let target = ans_url(site, dz.upload_url.as_deref().unwrap_or("/uploads"))?;
+    Ok(Prepared {
+        action,
+        fields: dz.fields.clone(),
+        object_name,
+        mime,
+        bucket,
+        key,
+        params: dz.params.clone(),
+        target,
+        policy: TransferPolicy::for_origin(&site.origin()),
+        csrf,
+        before: page.uploads,
+    })
+}
+
+/// Step 2: the file to the object store, streamed from the checked handle by a client without
+/// cookies. Nothing was registered with Ans yet, so every failure is a refusal.
+async fn store(
+    prep: &Prepared,
+    file: tokio::fs::File,
+    name: &str,
+    size: u64,
+    idle: Duration,
+) -> Result<(), AnsError> {
+    let refused = |why: String| {
+        AnsError::Refused(format!(
+            "{why}; nothing was registered with Ans, so trying again is safe"
+        ))
+    };
+    let (body, progress) = progress_body(file);
+    let mime = if prep.mime.is_empty() {
+        "application/octet-stream"
+    } else {
+        prep.mime.as_str()
+    };
+    let part = Part::stream_with_length(body, size)
+        .file_name(prep.object_name.clone())
+        .mime_str(mime)
+        .map_err(|e| refused(format!("{name}: {}", HttpError::from(e))))?;
+    let mut form = Form::new();
+    for (field, value) in &prep.fields {
+        form = form.text(field.clone(), value.0.clone());
+    }
+    let form = form.part("file", part);
+    // a redirect of the object store is checked like the action
+    let client = transfer_client(prep.policy)
+        .map_err(|e| refused(format!("the upload could not start ({e})")))?;
+    let request = client
+        .post(prep.action.clone())
+        .multipart(form)
+        .timeout(UPLOAD_TIMEOUT);
+    let stored = send_idle(request, idle, &progress)
+        .await
+        .map_err(|e| refused(format!("the upload to the object store failed ({e})")))?;
+    if !stored.status().is_success() {
+        let status = stored.status().as_u16();
+        let text = tokio::time::timeout(idle, stored.text())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|b| short_body(&b))
+            .unwrap_or_default();
+        return Err(refused(format!(
+            "the object store refused the file (HTTP {status}{}{text})",
+            if text.is_empty() { "" } else { ": " }
+        )));
+    }
+    Ok(())
 }
 
 async fn into_page(resp: reqwest::Response) -> Result<Page, SessionError> {
@@ -319,7 +483,8 @@ impl<S: SecretStore + 'static> AnsClient<S> {
         let file = &file;
         self.read(move |site| async move {
             let page = ans_try!(self.uploads_page(&site, assignment_id).await?);
-            ans_try!(upload_form(&page, &file.name, file.size));
+            let dz = ans_try!(upload_form(&page, &file.name, file.size, &site.origin()));
+            let single_file = dz.multiple == Some(false);
             Ok(Ok(UploadPlan {
                 assignment_id,
                 title: page.title,
@@ -330,143 +495,116 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                 modified: file.modified.clone(),
                 file_id: file.file_id.clone(),
                 existing: page.uploads,
+                single_file,
             }))
         })
         .await
     }
 
-    /// Upload the file of `plan` (once; see the module docs). The file must be unchanged since
-    /// the preview.
+    /// Upload the file of `plan` (see the module docs). The file must be unchanged since the
+    /// preview.
     pub async fn upload(&self, plan: &UploadPlan) -> Outcome<UploadDone> {
         let idle = self.transfer_idle;
-        self.write(move |site| async move {
-            // the file is described by the open handle, not by what the plan claims
-            let (file, local) = ans_try!(open_planned(plan).await);
-            let (name, size) = (local.name, local.size);
-            let page = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
-            let dz = ans_try!(upload_form(&page, &name, size));
-            // the parser requires the token with an upload form
-            let csrf = page
-                .csrf_token
-                .as_ref()
-                .map(|t| t.0.clone())
-                .unwrap_or_default();
-            let bucket = dz.field("bucket").unwrap_or_default().to_owned();
-            let millis = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-            let object_name = object_file_name(&name, dz.with_timestamp, millis);
-            let Some(key) = object_key(&dz.action, &bucket, &object_name) else {
-                return Ok(Err(AnsError::SiteChanged {
-                    page: "uploads",
-                    detail: "the upload form's action is not a URL".into(),
-                    url: String::new(),
-                    dump: None,
-                }));
-            };
-            let mime = mime_guess::from_path(&name).first_raw().unwrap_or("");
-            // where Ans is told about the file: checked before anything is sent
-            let target = ans_try!(ans_url(
-                &site,
-                dz.upload_url.as_deref().unwrap_or("/uploads")
-            ));
-
-            // 2. the object store (the first write), streamed from the checked handle
-            let (body, progress) = progress_body(file);
-            let part = Part::stream_with_length(body, size)
-                .file_name(object_name.clone())
-                .mime_str(if mime.is_empty() {
-                    "application/octet-stream"
-                } else {
-                    mime
-                })
-                .map_err(HttpError::from)?;
-            let mut form = Form::new();
-            for (name, value) in &dz.fields {
-                form = form.text(name.clone(), value.0.clone());
-            }
-            let form = form.part("file", part);
-            let request = site
-                .http
-                .client()
-                .post(&dz.action)
-                .multipart(form)
-                .timeout(UPLOAD_TIMEOUT);
-            let stored = match send_idle(request, idle, &progress).await {
-                Ok(r) => r,
-                Err(e) => {
-                    return Ok(Err(AnsError::Unconfirmed(format!(
-                        "the upload to the object store failed ({e}); nothing was registered with \
-                         Ans, so trying again is safe"
-                    ))));
-                }
-            };
-            if !stored.status().is_success() {
-                let status = stored.status().as_u16();
-                let text = tokio::time::timeout(idle, stored.text())
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .map(|b| short_body(&b))
-                    .unwrap_or_default();
-                return Ok(Err(AnsError::Refused(format!(
-                    "the object store refused the file (HTTP {status}{}{text}); nothing was \
-                     registered with Ans, so trying again is safe",
-                    if text.is_empty() { "" } else { ": " }
-                ))));
-            }
-
-            // 3 and 4: from here on the outcome is only ever "unconfirmed" or done
-            let rest = async {
-                let mut fields: Vec<(String, String)> = dz
-                    .params
-                    .iter()
-                    .map(|(k, v)| (format!("upload[{k}]"), v.clone()))
-                    .collect();
-                fields.extend([
-                    ("upload[bucket]".to_owned(), bucket),
-                    ("upload[file_name]".to_owned(), name.clone()),
-                    ("upload[key]".to_owned(), key),
-                    ("upload[file_size]".to_owned(), size.to_string()),
-                    ("upload[file_content_type]".to_owned(), mime.to_owned()),
-                    ("uuid".to_owned(), uuid_v4()),
-                ]);
-                let sent = site
-                    .http
-                    .client()
-                    .post(target)
-                    .header("X-CSRF-Token", csrf)
-                    .header("X-Requested-With", "XMLHttpRequest")
-                    .header("Accept", ACCEPT_SCRIPT)
-                    .form(&fields)
-                    .send();
-                let resp = timed(idle, async {
-                    sent.await.map_err(|e| HttpError::from(e).into())
-                })
-                .await?;
-                let answer = timed(idle, into_page(resp)).await?;
-                ans_try!(checked(&site, answer)?);
-
-                let after = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
-                let new = after.uploads.iter().find(|u| {
-                    u.name == name && !page.uploads.iter().any(|p| p.upload_id == u.upload_id)
+        // the file is described by the open handle, not by what the plan claims
+        let (file, local) = match open_planned(plan).await {
+            Ok(opened) => opened,
+            Err(e) => {
+                return Ok(Answer {
+                    result: Err(e),
+                    renewal: Renewal::None,
                 });
-                Ok(match new {
-                    Some(upload) => Ok(UploadDone {
-                        upload: upload.clone(),
-                        uploads: after.uploads.clone(),
-                    }),
-                    None => Err(AnsError::Unconfirmed(format!(
-                        "the file is in the object store and Ans answered the notice, but its \
-                         uploads page does not list {name}; check `ans_result` before uploading \
-                         again"
-                    ))),
+            }
+        };
+        let (name, size) = (local.name.as_str(), local.size);
+
+        // 1. under the lock (a read): the page, its signed form and where Ans is told
+        let prepared = self
+            .read(move |site| async move {
+                let page = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
+                Ok(prepare(page, name, size, &site))
+            })
+            .await?;
+        let mut renewal = prepared.renewal;
+        let prep = match prepared.result {
+            Ok(prep) => prep,
+            Err(e) => {
+                return Ok(Answer {
+                    result: Err(e),
+                    renewal,
+                });
+            }
+        };
+
+        // 2. outside the lock, without cookies: the object store
+        if let Err(e) = store(&prep, file, name, size, idle).await {
+            return Ok(Answer {
+                result: Err(e),
+                renewal,
+            });
+        }
+
+        // 3 and 4, once: from here on the outcome is only ever "unconfirmed" or done
+        let prep = &prep;
+        let told = self
+            .write(move |site| async move {
+                let step = async {
+                    let fields = prep.notice(name, size);
+                    let sent = site
+                        .http
+                        .client()
+                        .post(prep.target.clone())
+                        .header("X-CSRF-Token", prep.csrf.0.clone())
+                        .header("X-Requested-With", "XMLHttpRequest")
+                        .header("Accept", ACCEPT_SCRIPT)
+                        .form(&fields)
+                        .send();
+                    let resp = timed(idle, async {
+                        sent.await.map_err(|e| HttpError::from(e).into())
+                    })
+                    .await?;
+                    let answer = timed(idle, into_page(resp)).await?;
+                    ans_try!(checked(&site, answer)?);
+
+                    let after = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
+                    let new = after.uploads.iter().find(|u| {
+                        u.name == name && !prep.before.iter().any(|p| p.upload_id == u.upload_id)
+                    });
+                    Ok(match new {
+                        Some(upload) => Ok(UploadDone {
+                            upload: upload.clone(),
+                            uploads: after.uploads.clone(),
+                        }),
+                        None => Err(AnsError::Unconfirmed(format!(
+                            "the file is in the object store and Ans answered the notice, but \
+                             its uploads page does not list {name}; check `ans_result` before \
+                             uploading again"
+                        ))),
+                    })
+                }
+                .await;
+                after_write(step, AFTER_STORE)
+            })
+            .await;
+        match told {
+            Ok(answer) => Ok(Answer {
+                result: answer.result,
+                renewal: most(renewal, answer.renewal),
+            }),
+            // the session step failed before or around the notice: still unconfirmed
+            Err(e) => {
+                renewal = most(renewal, e.renewal());
+                let cause = match e.root() {
+                    SessionError::SignedOut | SessionError::SessionRenewed => {
+                        "Ans ended the session".to_owned()
+                    }
+                    _ => e.to_string(),
+                };
+                Ok(Answer {
+                    result: Err(AnsError::Unconfirmed(format!("{AFTER_STORE}: {cause}"))),
+                    renewal,
                 })
             }
-            .await;
-            after_write(rest, AFTER_STORE)
-        })
-        .await
+        }
     }
 
     /// Preview of a submit: the files that would be submitted; sends nothing.
@@ -563,6 +701,25 @@ mod tests {
             )
         );
         assert_eq!(object_key("not a url", "ans", "x"), None);
+        // the bucket must be the path's first segment, not just somewhere in it
+        assert_eq!(
+            object_key("https://x.objectstore.eu/other/ans/k/", "ans", "x"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_upload_form_must_post_to_https() {
+        let ans: Url = "https://ans.app/".parse().unwrap();
+        assert!(check_action("https://x.objectstore.eu/ans/k/", &ans).is_ok());
+        let e = check_action("http://x.objectstore.eu/ans/k/", &ans).unwrap_err();
+        assert!(
+            matches!(e, AnsError::Refused(ref m) if m.contains("https")),
+            "{e}"
+        );
+        // a test server's own scheme is allowed for that server
+        let test: Url = "http://127.0.0.1:4000/".parse().unwrap();
+        assert!(check_action("http://127.0.0.1:4000/ans/k/", &test).is_ok());
     }
 
     #[test]

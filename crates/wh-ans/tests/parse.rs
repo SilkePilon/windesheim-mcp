@@ -314,6 +314,7 @@ fn an_open_assignment_has_the_upload_and_submit_forms() {
         "Ans disables the button until a file is uploaded"
     );
     let dz = p.dropzone.as_ref().unwrap();
+    assert_eq!(dz.multiple, Some(false));
     assert_eq!(
         dz.action,
         "https://d7e0acfd15964dc2a2412dbfcdebc202.objectstore.eu/ans/178-716245-1947976/00000000-0000-4000-8000-000000000001/"

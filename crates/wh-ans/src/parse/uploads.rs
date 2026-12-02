@@ -172,5 +172,10 @@ fn dropzone(form: ElementRef<'_>) -> Result<Dropzone, ParseError> {
         size_limit_mb: attr("data-js-size-limit").and_then(|v| v.parse().ok()),
         blocked_extensions,
         upload_url: attr("data-url").map(str::to_owned),
+        multiple: match attr("data-js-multiple") {
+            Some("true") => Some(true),
+            Some("false") => Some(false),
+            _ => None,
+        },
     })
 }
