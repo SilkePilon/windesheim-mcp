@@ -4,16 +4,21 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::service::{RequestContext, RoleServer};
-use rmcp::{ServerHandler, ServiceExt, elicit_safe, schemars, tool, tool_handler, tool_router};
+use rmcp::{
+    ServerHandler, ServiceExt, elicit_safe, prompt_handler, schemars, tool, tool_handler,
+    tool_router,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use wh_ans::AnsClient;
 use wh_auth::AdfsOptions;
 use wh_brightspace::BsClient;
+use wh_core::Core;
 use wh_mijn::MijnClient;
 use wh_session::{SessionError, SourceState};
 
@@ -55,7 +60,14 @@ screen) and the student cannot withdraw a submission.
 
 mijn.windesheim.nl (timetable and official results): `schedule` gives the timetable between two \
 dates, `study_progress` the ECTS per study, `official_results` the official (Osiris) course and \
-test results, and `mijn_news` Windesheim news, announcements and personal messages.";
+test results, and `mijn_news` Windesheim news, announcements and personal messages.
+
+Across sources: `deadlines` lists every deadline (Ans, Brightspace folders and calendar) in a date \
+range, `whats_new` what changed since the last call, and `search` finds course files, folders, \
+assignments and announcements by title (a file's `reference` goes to `bs_download`). These tools \
+answer even when one source fails: `sources` then says which read failed and why (a \
+`login_required` read needs `login`). The prompts `weekplanning` and `feedback_samenvatting` \
+plan a week and summarise feedback.";
 
 pub const NO_ACCOUNT: &str =
     "no Windesheim account is configured; the student runs `windesheim-mcp setup` in a terminal";
@@ -116,6 +128,8 @@ pub(crate) struct Inner {
     pub(crate) bs: Result<BsClient<DynStore>, String>,
     /// The mijn.windesheim client on the same manager.
     pub(crate) mijn: Result<MijnClient<DynStore>, String>,
+    /// The cross-source reads on the clients above.
+    pub(crate) core: Result<Core<DynStore>, String>,
     pub(crate) opts: ServerOptions,
     /// One-time confirmation codes of write previews (`ans_upload`, `ans_submit`, `bs_submit`).
     pub(crate) confirms: ConfirmTokens,
@@ -126,6 +140,7 @@ pub(crate) struct Inner {
 #[derive(Clone)]
 pub struct WhServer {
     tool_router: ToolRouter<WhServer>,
+    prompt_router: PromptRouter<WhServer>,
     pub(crate) inner: Arc<Inner>,
 }
 
@@ -180,20 +195,32 @@ impl WhServer {
     /// that cannot be read): every tool then returns the reason.
     pub fn new(manager: Result<Manager, String>, opts: ServerOptions) -> Self {
         let manager = manager.map(Arc::new);
+        let ans = manager.clone().map(AnsClient::new);
+        let bs = manager
+            .clone()
+            .map(|m| BsClient::new(m).with_clock(opts.now));
+        let mijn = manager
+            .clone()
+            .map(|m| MijnClient::new(m).with_clock(opts.now));
+        let core = match (&manager, &ans, &bs, &mijn) {
+            (Ok(m), Ok(a), Ok(b), Ok(j)) => {
+                Ok(Core::new(a.clone(), b.clone(), j.clone(), m.state_dir()).with_clock(opts.now))
+            }
+            _ => Err(manager.clone().err().unwrap_or_default()),
+        };
         Self {
             // one router per source, combined
             tool_router: Self::session_router()
                 + Self::ans_router()
                 + Self::bs_router()
-                + Self::mijn_router(),
+                + Self::mijn_router()
+                + Self::core_router(),
+            prompt_router: Self::prompt_router(),
             inner: Arc::new(Inner {
-                ans: manager.clone().map(AnsClient::new),
-                bs: manager
-                    .clone()
-                    .map(|m| BsClient::new(m).with_clock(opts.now)),
-                mijn: manager
-                    .clone()
-                    .map(|m| MijnClient::new(m).with_clock(opts.now)),
+                ans,
+                bs,
+                mijn,
+                core,
                 manager,
                 confirms: ConfirmTokens::new(opts.confirm_ttl),
                 opts,
@@ -417,14 +444,20 @@ async fn elicit_code(
 }
 
 #[tool_handler(router = self.tool_router)]
+#[prompt_handler(router = self.prompt_router)]
 impl ServerHandler for WhServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new(
-                "windesheim-mcp",
-                env!("CARGO_PKG_VERSION"),
-            ))
-            .with_instructions(INSTRUCTIONS.to_owned())
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .build(),
+        )
+        .with_server_info(Implementation::new(
+            "windesheim-mcp",
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_instructions(INSTRUCTIONS.to_owned())
     }
 }
 

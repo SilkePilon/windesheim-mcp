@@ -3,20 +3,24 @@
 //! the confirmed writes `ans_upload` and `ans_submit`) and Brightspace tools (`bs_courses`,
 //! `bs_content`, `bs_assignments`, `bs_grades`, `bs_announcements`, `bs_calendar`,
 //! `bs_download`, and the confirmed write `bs_submit`) and mijn.windesheim tools (`schedule`,
-//! `study_progress`, `official_results`, `mijn_news`). Each source has its own tool router; the
-//! server combines them.
+//! `study_progress`, `official_results`, `mijn_news`), and the cross-source tools `deadlines`,
+//! `whats_new` and `search` with the prompts `weekplanning` and `feedback_samenvatting`. Each
+//! source has its own tool router; the server combines them.
 
 pub mod ans_output;
 pub mod ans_tools;
 pub mod bs_output;
 pub mod bs_tools;
 pub mod confirm;
+pub mod core_output;
+pub mod core_tools;
 pub mod downloads;
 pub mod errors;
 pub mod job;
 pub mod mijn_output;
 pub mod mijn_tools;
 pub mod output;
+pub mod prompts;
 pub mod server;
 pub mod writes;
 

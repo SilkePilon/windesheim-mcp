@@ -173,6 +173,10 @@ const TOOLS: &[(&str, Hints)] = &[
         "bs_submit",
         (Some(false), Some(true), Some(false), Some(true)),
     ),
+    (
+        "deadlines",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
     ("login", (Some(false), Some(false), Some(false), Some(true))),
     (
         "login_code",
@@ -193,10 +197,16 @@ const TOOLS: &[(&str, Hints)] = &[
         "schedule",
         (Some(true), Some(false), Some(true), Some(true)),
     ),
+    ("search", (Some(true), Some(false), Some(true), Some(true))),
     ("status", (Some(true), None, None, Some(true))),
     (
         "study_progress",
         (Some(true), Some(false), Some(true), Some(true)),
+    ),
+    // only a local "last seen" marker changes
+    (
+        "whats_new",
+        (Some(false), Some(false), Some(false), Some(true)),
     ),
 ];
 
@@ -242,6 +252,10 @@ async fn lists_every_tool_with_annotations_and_schemas() {
         );
         assert!(ann.title.is_some(), "{name} has no title");
     }
+    let prompts = client.list_all_prompts().await.unwrap();
+    let mut names: Vec<&str> = prompts.iter().map(|p| p.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, vec!["feedback_samenvatting", "weekplanning"]);
     let login_code = tools.iter().find(|t| t.name == "login_code").unwrap();
     let input = serde_json::to_value(&login_code.input_schema).unwrap();
     assert_eq!(input["required"], json!(["code"]), "{input}");

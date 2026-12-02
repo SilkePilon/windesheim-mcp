@@ -3434,6 +3434,7 @@ dependencies = [
  "wh-ans",
  "wh-auth",
  "wh-brightspace",
+ "wh-core",
  "wh-http",
  "wh-mijn",
  "wh-session",
