@@ -5,7 +5,10 @@
 //! The index is built per source on the first search that needs it and kept in
 //! `<state_dir>/search-index.json` (owner-only; shared by every process) for [`INDEX_SECS`]; a
 //! stale source is rebuilt on the next search. A source that cannot be read keeps its old
-//! entries (if any) and is reported as a failed run.
+//! entries (if any) and is reported as a failed run; when the source itself answered with an
+//! error (not a session problem), its rebuild is not tried again for [`RETRY_SECS`] (the answer
+//! notes it), so not every search repeats the whole fan-out. A Brightspace course whose content
+//! cannot be read is left out with a note; the other courses are indexed.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -26,6 +29,8 @@ use crate::store;
 /// How long a source's part of the index is used before it is rebuilt.
 pub const INDEX_SECS: i64 = 30 * 60;
 pub const FILE: &str = "search-index.json";
+/// After a failed rebuild of a source, it is not tried again for this long.
+pub const RETRY_SECS: i64 = 5 * 60;
 /// At most this many hits are returned.
 pub const MAX_HITS: usize = 25;
 
@@ -81,6 +86,9 @@ struct Index {
     built: BTreeMap<String, i64>,
     #[serde(default)]
     docs: Vec<Doc>,
+    /// Unix seconds of each source's last failed rebuild (the source's own error).
+    #[serde(default)]
+    failed: BTreeMap<String, i64>,
 }
 
 /// The answer of a search.
@@ -93,6 +101,8 @@ pub struct Search {
     pub built: BTreeMap<Origin, String>,
     /// The reads made to rebuild stale parts (empty when the index was fresh).
     pub runs: Vec<SourceRun>,
+    /// Remarks: courses left out, sources whose rebuild waits after a failure.
+    pub notes: Vec<String>,
 }
 
 /// Lower case without accents (`Café` → `cafe`).
@@ -224,7 +234,11 @@ impl<S: SecretStore + 'static> Core<S> {
         )
     }
 
-    async fn bs_docs(&self, runs: &mut Vec<SourceRun>) -> Option<Vec<Doc>> {
+    async fn bs_docs(
+        &self,
+        runs: &mut Vec<SourceRun>,
+        notes: &mut Vec<String>,
+    ) -> Option<Vec<Doc>> {
         let courses = read(
             runs,
             Origin::Brightspace,
@@ -236,14 +250,29 @@ impl<S: SecretStore + 'static> Core<S> {
         let mut docs = Vec::new();
         for c in &courses {
             let course = c.id.to_string();
-            let content = read(
+            let Some(content) = read(
                 runs,
                 Origin::Brightspace,
                 "content",
                 self.bs.content(&course, None),
                 Failure::Brightspace,
             )
-            .await?;
+            .await
+            else {
+                // a session problem stops the source; the course's own error only this course
+                if matches!(
+                    runs.last().and_then(|r| r.failure.as_ref()),
+                    Some(Failure::Session(_))
+                ) {
+                    return None;
+                }
+                notes.push(format!(
+                    "brightspace: the content of {:?} could not be read and is left out of the \
+                     index",
+                    c.name
+                ));
+                continue;
+            };
             content_docs(c.id, &c.name, &content.modules, &[], &mut docs);
         }
         for a in self.bs_assignments(runs).await? {
@@ -338,22 +367,58 @@ impl<S: SecretStore + 'static> Core<S> {
         let dir = self.state_dir.clone();
         let mut index = store::blocking(move || load(&dir)).await;
         let mut runs = Vec::new();
+        let mut notes = Vec::new();
         let mut changed = false;
         for &source in &sources {
-            let built = index.built.get(source.as_str()).copied();
+            let name = source.as_str();
+            let built = index.built.get(name).copied();
             if built.is_some_and(|b| now >= b && now - b < INDEX_SECS) {
                 continue;
             }
+            if let Some(f) = index
+                .failed
+                .get(name)
+                .copied()
+                .filter(|f| now >= *f && now - f < RETRY_SECS)
+            {
+                notes.push(format!(
+                    "{name}: the index could not be rebuilt at {} (that read failed); it is \
+                     tried again from {} on{}",
+                    clock::amsterdam_local(f),
+                    clock::amsterdam_local(f + RETRY_SECS),
+                    if built.is_some() {
+                        ", until then older entries are searched"
+                    } else {
+                        ""
+                    }
+                ));
+                continue;
+            }
+            let first = runs.len();
             let docs = match source {
                 Origin::Ans => self.ans_docs(&mut runs).await,
-                Origin::Brightspace => self.bs_docs(&mut runs).await,
+                Origin::Brightspace => self.bs_docs(&mut runs, &mut notes).await,
                 Origin::Mijn => self.mijn_docs(&mut runs).await,
             };
-            if let Some(docs) = docs {
-                index.docs.retain(|d| d.source != source);
-                index.docs.extend(docs);
-                index.built.insert(source.as_str().to_owned(), now);
-                changed = true;
+            match docs {
+                Some(docs) => {
+                    index.docs.retain(|d| d.source != source);
+                    index.docs.extend(docs);
+                    index.built.insert(name.to_owned(), now);
+                    index.failed.remove(name);
+                    changed = true;
+                }
+                // the source's own error (not a login or a busy session): wait before retrying
+                None if runs[first..].iter().any(|r| {
+                    r.failure
+                        .as_ref()
+                        .is_some_and(|f| !matches!(f, Failure::Session(_)))
+                }) =>
+                {
+                    index.failed.insert(name.to_owned(), now);
+                    changed = true;
+                }
+                None => {}
             }
         }
         if changed {
@@ -393,6 +458,7 @@ impl<S: SecretStore + 'static> Core<S> {
             total,
             built,
             runs,
+            notes,
         })
     }
 }

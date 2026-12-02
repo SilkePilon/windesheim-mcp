@@ -105,3 +105,83 @@ async fn a_source_that_fails_is_reported_and_others_are_searched() {
     assert!(s.total >= 2, "{:#?}", s.hits);
     assert!(core(&server, dir.path()).search("  ", None).await.is_err());
 }
+
+#[tokio::test]
+async fn a_course_whose_content_cannot_be_read_is_left_out_with_a_note() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("{}/202642/content/toc", common::LE)))
+        .respond_with(ResponseTemplate::new(403))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    brightspace(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = core(&server, dir.path())
+        .search("Autobiografie", Some(&[Origin::Brightspace]))
+        .await
+        .unwrap();
+    // the folders and announcements of the course are still indexed
+    assert_eq!(s.hits[0].doc.kind, DocKind::Dropbox);
+    assert!(s.built.contains_key(&Origin::Brightspace));
+    let failed: Vec<&str> = s
+        .runs
+        .iter()
+        .filter(|r| r.failure.is_some())
+        .map(|r| r.part)
+        .collect();
+    assert_eq!(failed, vec!["content"]);
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| n.contains("Basisconcepten ICT 1") && n.contains("left out")),
+        "{:?}",
+        s.notes
+    );
+}
+
+fn five_minutes_later() -> i64 {
+    fixed_now() + wh_core::search::RETRY_SECS
+}
+
+#[tokio::test]
+async fn a_failed_rebuild_is_not_tried_again_for_five_minutes() {
+    let server = MockServer::start().await;
+    // Ans answers 404 everywhere
+    mijn(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = core(&server, dir.path())
+        .search("voorbeeldnieuws", Some(&[Origin::Ans, Origin::Mijn]))
+        .await
+        .unwrap();
+    assert!(
+        s.runs
+            .iter()
+            .any(|r| r.source == Origin::Ans && r.failure.is_some())
+    );
+    // at once again (another process, same state dir): Ans is not read, and the answer says so
+    let before = requests(&server).await;
+    let s = core(&server, dir.path())
+        .search("voorbeeldnieuws", Some(&[Origin::Ans, Origin::Mijn]))
+        .await
+        .unwrap();
+    assert_eq!(requests(&server).await, before);
+    assert!(s.runs.is_empty(), "{:?}", s.runs);
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| n.starts_with("ans:") && n.contains("failed")),
+        "{:?}",
+        s.notes
+    );
+    assert_eq!(s.total, 2);
+    // five minutes later Ans is tried again
+    let s = core_at(&server, dir.path(), five_minutes_later)
+        .search("voorbeeldnieuws", Some(&[Origin::Ans]))
+        .await
+        .unwrap();
+    assert!(requests(&server).await > before);
+    assert!(s.runs.iter().any(|r| r.source == Origin::Ans));
+}

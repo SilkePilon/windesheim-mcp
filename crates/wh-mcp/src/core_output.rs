@@ -204,6 +204,8 @@ pub struct SearchOutput {
     pub built: BTreeMap<String, String>,
     /// The reads made to rebuild the index (empty when it was fresh).
     pub sources: Vec<SourceReport>,
+    /// Remarks: courses left out of the index, sources whose rebuild waits after a failure.
+    pub notes: Vec<String>,
     pub notice: Option<String>,
     pub message: String,
 }
@@ -212,7 +214,7 @@ impl SearchOutput {
     pub fn new(query: &str, s: wh_core::Search, own_login_running: bool) -> Self {
         let (sources, notice) = reports(&s.runs, own_login_running);
         let message = format!(
-            "{} match(es) for {:?}{}.{}",
+            "{} match(es) for {:?}{}.{}{}",
             s.total,
             query,
             if s.total > s.hits.len() {
@@ -220,7 +222,8 @@ impl SearchOutput {
             } else {
                 String::new()
             },
-            incomplete(&sources)
+            incomplete(&sources),
+            noted(&s.notes)
         );
         Self {
             query: query.to_owned(),
@@ -228,6 +231,7 @@ impl SearchOutput {
             total: s.total,
             built: names(s.built),
             sources,
+            notes: s.notes,
             notice,
             message,
         }

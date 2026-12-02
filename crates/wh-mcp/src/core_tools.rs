@@ -101,7 +101,9 @@ impl WhServer {
         description = "Search the titles and file names of the student's Brightspace content, \
                        dropbox folders and announcements (with attachments), Ans assignments and \
                        mijn.windesheim news. Files come with their `bs_download` reference. A \
-                       local index, rebuilt per source after 30 minutes; no file contents.",
+                       local index, rebuilt per source after 30 minutes (after a failed rebuild \
+                       not before 5 minutes); no file contents. A course whose content cannot \
+                       be read is left out (`notes`).",
         annotations(
             title = "Search",
             read_only_hint = true,
