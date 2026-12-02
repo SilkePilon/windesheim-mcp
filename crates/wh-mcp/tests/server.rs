@@ -139,6 +139,35 @@ const TOOLS: &[(&str, Hints)] = &[
         "ans_upload",
         (Some(false), Some(false), Some(false), Some(true)),
     ),
+    (
+        "bs_announcements",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
+    (
+        "bs_assignments",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
+    (
+        "bs_calendar",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
+    (
+        "bs_content",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
+    (
+        "bs_courses",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
+    // reads Brightspace, but writes a new local file
+    (
+        "bs_download",
+        (Some(false), Some(false), Some(false), Some(true)),
+    ),
+    (
+        "bs_grades",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
     ("login", (Some(false), Some(false), Some(false), Some(true))),
     (
         "login_code",
@@ -161,6 +190,7 @@ async fn lists_every_tool_with_annotations_and_schemas() {
     let instructions = info.instructions.as_deref().unwrap();
     assert!(instructions.contains("login_wait"), "{info:?}");
     assert!(instructions.contains("ans_result"), "{info:?}");
+    assert!(instructions.contains("bs_download"), "{info:?}");
 
     let tools = client.list_all_tools().await.unwrap();
     let mut names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();

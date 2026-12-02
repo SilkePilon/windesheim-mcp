@@ -1,6 +1,7 @@
-//! Tool text for session errors and Ans' own errors, shared by every tool.
+//! Tool text for session errors and the sources' own errors, shared by every tool.
 
 use wh_ans::AnsError;
+use wh_brightspace::BsError;
 use wh_session::{Renewal, SessionError};
 
 /// Advice when the login lock is held by another windesheim-mcp process.
@@ -63,6 +64,27 @@ pub trait SourceError {
 impl SourceError for AnsError {
     fn tool_text(&self, renewal: Renewal) -> String {
         ans_error_text(self, renewal)
+    }
+}
+
+impl SourceError for BsError {
+    fn tool_text(&self, renewal: Renewal) -> String {
+        bs_error_text(self, renewal)
+    }
+}
+
+/// The text a tool returns for Brightspace's own answer `e` (the session worked).
+pub fn bs_error_text(e: &BsError, renewal: Renewal) -> String {
+    let text = match e {
+        BsError::SiteChanged { .. } => format!(
+            "{e}. Brightspace changed its API; this windesheim-mcp version cannot read this \
+             answer yet"
+        ),
+        other => other.to_string(),
+    };
+    match renewal_notice(renewal) {
+        Some(notice) => format!("{text} {notice}"),
+        None => text,
     }
 }
 
@@ -162,6 +184,25 @@ mod tests {
         assert_eq!(
             renewal_notice(Renewal::SilentAnsRelogin).as_deref(),
             Some(ANS_RELOGIN_NOTICE)
+        );
+    }
+
+    #[test]
+    fn brightspace_errors_keep_their_text() {
+        let e = BsError::Forbidden("/d2l/api/le/1.98/1/content/toc (HTTP 403)".into());
+        assert_eq!(
+            bs_error_text(&e, Renewal::Silent),
+            "Brightspace does not show the student /d2l/api/le/1.98/1/content/toc (HTTP 403)"
+        );
+        let changed = BsError::SiteChanged {
+            what: "content",
+            detail: "missing field `Modules`".into(),
+            url: "https://leren.windesheim.nl/d2l/api/le/1.98/1/content/toc".into(),
+        };
+        let text = bs_error_text(&changed, Renewal::None);
+        assert!(
+            text.contains("missing field") && text.contains("cannot read"),
+            "{text}"
         );
     }
 

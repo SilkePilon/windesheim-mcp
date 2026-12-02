@@ -1,10 +1,13 @@
 //! The MCP server (rmcp, stdio): session tools (`login`, `login_wait`, `login_code`, `status`,
-//! `logout`) and Ans tools (`ans_courses`, `ans_assignments`, `ans_result`, `ans_download`, and
-//! the confirmed writes `ans_upload` and `ans_submit`). Each source has its own tool router; the
-//! server combines them.
+//! `logout`), Ans tools (`ans_courses`, `ans_assignments`, `ans_result`, `ans_download`, and
+//! the confirmed writes `ans_upload` and `ans_submit`) and Brightspace tools (`bs_courses`,
+//! `bs_content`, `bs_assignments`, `bs_grades`, `bs_announcements`, `bs_calendar`,
+//! `bs_download`). Each source has its own tool router; the server combines them.
 
 pub mod ans_output;
 pub mod ans_tools;
+pub mod bs_output;
+pub mod bs_tools;
 pub mod confirm;
 pub mod errors;
 pub mod job;

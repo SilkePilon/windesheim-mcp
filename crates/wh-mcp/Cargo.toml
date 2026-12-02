@@ -10,6 +10,8 @@ publish = false
 wh-auth.workspace = true
 wh-session.workspace = true
 wh-ans.workspace = true
+wh-brightspace.workspace = true
+wh-http.workspace = true
 url.workspace = true
 rand.workspace = true
 rmcp.workspace = true
@@ -21,7 +23,6 @@ notify-rust.workspace = true
 
 [dev-dependencies]
 rmcp = { workspace = true, features = ["client"] }
-wh-http.workspace = true
 wiremock.workspace = true
 tempfile.workspace = true
 

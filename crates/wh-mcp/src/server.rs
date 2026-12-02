@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use wh_ans::AnsClient;
 use wh_auth::AdfsOptions;
+use wh_brightspace::BsClient;
 use wh_session::{SessionError, SourceState};
 
 use crate::confirm::{ConfirmTokens, Notifier};
@@ -40,7 +41,14 @@ browser ended. `ans_upload` and `ans_submit` change Ans: call them only when the
 student confirms in a form, or the result is `confirmation_required` with a `summary`: a \
 confirmation code then appears on the student's screen. Show the summary, ask the student for the \
 code, and call the tool again with the same arguments and the code as `confirm_token`. Never guess \
-or invent a code. Submitting is definitive.";
+or invent a code. Submitting is definitive.
+
+Brightspace (leren.windesheim.nl, course content and dropbox folders): `bs_courses` lists the \
+student's courses, `bs_content` a course's modules and topics (files and links), \
+`bs_assignments` the dropbox folders with due dates, the student's submissions and feedback, \
+`bs_grades` released grades, `bs_announcements` the course news, `bs_calendar` the student's \
+events in a date range, and `bs_download` saves a file by the `download` reference those tools \
+give. Times are local Dutch time.";
 
 pub const NO_ACCOUNT: &str =
     "no Windesheim account is configured; the student runs `windesheim-mcp setup` in a terminal";
@@ -57,11 +65,14 @@ pub struct ServerOptions {
     /// How long `login` keeps a code form (elicitation) open before it returns `code_required`
     /// (then `login_code` takes the code). Clients time out tool calls, so this stays short.
     pub elicit_wait: Duration,
-    /// Where `ans_download` saves files when the call names no directory (default:
+    /// Where `ans_download` and `bs_download` save files when the call names no directory (default:
     /// `<state_dir>/downloads`).
     pub downloads_dir: Option<PathBuf>,
     /// The current local Dutch time (`2026-12-02T09:30`) for assignment phases; tests fix it.
     pub now: fn() -> String,
+    /// The current time in Unix seconds (Brightspace folder phases, late flags, the default
+    /// calendar range); tests fix it.
+    pub unix_now: fn() -> i64,
     /// How long a write tool's confirmation code stays valid.
     pub confirm_ttl: Duration,
     /// Shows a write tool's confirmation code to the student only, when the client has no forms.
@@ -82,6 +93,7 @@ impl Default for ServerOptions {
             elicit_wait: Duration::from_secs(50),
             downloads_dir: None,
             now: wh_ans::when::amsterdam_now,
+            unix_now: wh_http::clock::unix_now,
             confirm_ttl: Duration::from_secs(600),
             confirm_notifier: Notifier::unavailable(),
             config_dir: None,
@@ -94,6 +106,8 @@ pub(crate) struct Inner {
     manager: Result<Arc<Manager>, String>,
     /// The Ans client on the same manager.
     pub(crate) ans: Result<AnsClient<DynStore>, String>,
+    /// The Brightspace client on the same manager.
+    pub(crate) bs: Result<BsClient<DynStore>, String>,
     pub(crate) opts: ServerOptions,
     /// One-time confirmation codes of write previews (`ans_upload`, `ans_submit`).
     pub(crate) confirms: ConfirmTokens,
@@ -160,9 +174,12 @@ impl WhServer {
         let manager = manager.map(Arc::new);
         Self {
             // one router per source, combined
-            tool_router: Self::session_router() + Self::ans_router(),
+            tool_router: Self::session_router() + Self::ans_router() + Self::bs_router(),
             inner: Arc::new(Inner {
                 ans: manager.clone().map(AnsClient::new),
+                bs: manager
+                    .clone()
+                    .map(|m| BsClient::new(m).with_clock(opts.unix_now)),
                 manager,
                 confirms: ConfirmTokens::new(opts.confirm_ttl),
                 opts,
