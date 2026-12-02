@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 use wh_ans::AnsClient;
 use wh_auth::AdfsOptions;
 use wh_brightspace::BsClient;
+use wh_mijn::MijnClient;
 use wh_session::{SessionError, SourceState};
 
 use crate::confirm::{ConfirmTokens, Notifier};
@@ -50,7 +51,11 @@ student's courses, `bs_content` a course's modules and topics (files and links),
 events in a date range, and `bs_download` saves a file by the `download` reference those tools \
 give. Times are local Dutch time. `bs_submit` hands a local file in to a dropbox folder: call it \
 only when the student asks; it is confirmed like `ans_upload` (a form, or a code on the student's \
-screen) and the student cannot withdraw a submission.";
+screen) and the student cannot withdraw a submission.
+
+mijn.windesheim.nl (timetable and official results): `schedule` gives the timetable between two \
+dates, `study_progress` the ECTS per study, `official_results` the official (Osiris) course and \
+test results, and `mijn_news` Windesheim news, announcements and personal messages.";
 
 pub const NO_ACCOUNT: &str =
     "no Windesheim account is configured; the student runs `windesheim-mcp setup` in a terminal";
@@ -109,6 +114,8 @@ pub(crate) struct Inner {
     pub(crate) ans: Result<AnsClient<DynStore>, String>,
     /// The Brightspace client on the same manager.
     pub(crate) bs: Result<BsClient<DynStore>, String>,
+    /// The mijn.windesheim client on the same manager.
+    pub(crate) mijn: Result<MijnClient<DynStore>, String>,
     pub(crate) opts: ServerOptions,
     /// One-time confirmation codes of write previews (`ans_upload`, `ans_submit`, `bs_submit`).
     pub(crate) confirms: ConfirmTokens,
@@ -175,12 +182,18 @@ impl WhServer {
         let manager = manager.map(Arc::new);
         Self {
             // one router per source, combined
-            tool_router: Self::session_router() + Self::ans_router() + Self::bs_router(),
+            tool_router: Self::session_router()
+                + Self::ans_router()
+                + Self::bs_router()
+                + Self::mijn_router(),
             inner: Arc::new(Inner {
                 ans: manager.clone().map(AnsClient::new),
                 bs: manager
                     .clone()
                     .map(|m| BsClient::new(m).with_clock(opts.now)),
+                mijn: manager
+                    .clone()
+                    .map(|m| MijnClient::new(m).with_clock(opts.now)),
                 manager,
                 confirms: ConfirmTokens::new(opts.confirm_ttl),
                 opts,

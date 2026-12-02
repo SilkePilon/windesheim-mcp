@@ -11,6 +11,7 @@ wh-auth.workspace = true
 wh-session.workspace = true
 wh-ans.workspace = true
 wh-brightspace.workspace = true
+wh-mijn.workspace = true
 wh-http.workspace = true
 url.workspace = true
 rand.workspace = true

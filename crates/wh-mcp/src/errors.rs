@@ -2,6 +2,7 @@
 
 use wh_ans::AnsError;
 use wh_brightspace::BsError;
+use wh_mijn::MijnError;
 use wh_session::{Renewal, SessionError};
 
 /// Advice when the login lock is held by another windesheim-mcp process.
@@ -70,6 +71,27 @@ impl SourceError for AnsError {
 impl SourceError for BsError {
     fn tool_text(&self, renewal: Renewal) -> String {
         bs_error_text(self, renewal)
+    }
+}
+
+impl SourceError for MijnError {
+    fn tool_text(&self, renewal: Renewal) -> String {
+        mijn_error_text(self, renewal)
+    }
+}
+
+/// The text a tool returns for mijn.windesheim's own answer `e` (the session worked).
+pub fn mijn_error_text(e: &MijnError, renewal: Renewal) -> String {
+    let text = match e {
+        MijnError::SiteChanged { .. } => format!(
+            "{e}. mijn.windesheim changed its API; this windesheim-mcp version cannot read this \
+             answer yet"
+        ),
+        other => other.to_string(),
+    };
+    match renewal_notice(renewal) {
+        Some(notice) => format!("{text} {notice}"),
+        None => text,
     }
 }
 
@@ -204,6 +226,28 @@ mod tests {
             text.contains("missing field") && text.contains("cannot read"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn mijn_errors_keep_their_text() {
+        let e = MijnError::NotAuthorized {
+            what: "testResultsOrw",
+        };
+        assert_eq!(
+            mijn_error_text(&e, Renewal::Silent),
+            "mijn.windesheim does not give this student testResultsOrw (AUTHORIZATION)"
+        );
+        let changed = MijnError::SiteChanged {
+            what: "schedule",
+            detail: "missing field `schedule`".into(),
+        };
+        let text = mijn_error_text(&changed, Renewal::None);
+        assert!(
+            text.contains("missing field") && text.contains("cannot read"),
+            "{text}"
+        );
+        let outdated = MijnError::Outdated("Je applicatie is verouderd.".into());
+        assert!(mijn_error_text(&outdated, Renewal::None).contains("update"));
     }
 
     #[test]

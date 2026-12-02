@@ -181,7 +181,23 @@ const TOOLS: &[(&str, Hints)] = &[
     ("login_wait", (Some(true), None, None, Some(true))),
     // `forget_password` removes the stored password
     ("logout", (Some(false), Some(true), Some(true), Some(false))),
+    (
+        "mijn_news",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
+    (
+        "official_results",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
+    (
+        "schedule",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
     ("status", (Some(true), None, None, Some(true))),
+    (
+        "study_progress",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
 ];
 
 #[tokio::test]
@@ -196,6 +212,7 @@ async fn lists_every_tool_with_annotations_and_schemas() {
     assert!(instructions.contains("login_wait"), "{info:?}");
     assert!(instructions.contains("ans_result"), "{info:?}");
     assert!(instructions.contains("bs_download"), "{info:?}");
+    assert!(instructions.contains("official_results"), "{info:?}");
 
     let tools = client.list_all_tools().await.unwrap();
     let mut names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();

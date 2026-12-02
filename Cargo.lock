@@ -3416,6 +3416,7 @@ dependencies = [
  "wh-auth",
  "wh-brightspace",
  "wh-http",
+ "wh-mijn",
  "wh-session",
  "wiremock",
 ]
