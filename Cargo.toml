@@ -5,6 +5,7 @@ members = [
     "crates/wh-auth",
     "crates/wh-session",
     "crates/wh-ans",
+    "crates/wh-brightspace",
     "crates/wh-mcp",
     "crates/windesheim-mcp",
 ]
@@ -21,6 +22,7 @@ wh-http = { path = "crates/wh-http" }
 wh-auth = { path = "crates/wh-auth" }
 wh-session = { path = "crates/wh-session" }
 wh-ans = { path = "crates/wh-ans" }
+wh-brightspace = { path = "crates/wh-brightspace" }
 wh-mcp = { path = "crates/wh-mcp" }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "time", "sync"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "cookies", "form", "json", "query", "multipart", "stream"] }

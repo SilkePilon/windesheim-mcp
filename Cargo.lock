@@ -3362,6 +3362,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "wh-brightspace"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "mime_guess",
+ "rand",
+ "reqwest",
+ "schemars",
+ "scraper",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+ "wh-auth",
+ "wh-http",
+ "wh-session",
+ "wiremock",
+]
+
+[[package]]
 name = "wh-http"
 version = "2.0.0-alpha.1"
 dependencies = [
