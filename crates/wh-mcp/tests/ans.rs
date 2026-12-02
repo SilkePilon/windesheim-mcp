@@ -449,10 +449,13 @@ async fn a_download_returns_the_path_and_a_resource_link() {
     let out =
         structured(&call(&client, "ans_download", json!({ "file": "30000001" })).await).clone();
     assert!(
-        out["path"]
-            .as_str()
-            .unwrap()
-            .starts_with(dir.path().join("downloads").to_str().unwrap()),
+        out["path"].as_str().unwrap().starts_with(
+            dunce::canonicalize(dir.path())
+                .unwrap()
+                .join("downloads")
+                .to_str()
+                .unwrap()
+        ),
         "{out}"
     );
 
@@ -1309,10 +1312,10 @@ async fn an_upload_from_the_servers_own_directories_is_refused() {
         assert!(text.contains("directory"), "{text}");
     }
     // a symlink elsewhere that leads into the state dir is refused as well
-    let elsewhere = tempfile::tempdir().unwrap();
-    let link = elsewhere.path().join("verslag.pdf");
     #[cfg(unix)]
     {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let link = elsewhere.path().join("verslag.pdf");
         std::os::unix::fs::symlink(&in_state, &link).unwrap();
         let text = error_text(
             &call(
