@@ -3,10 +3,12 @@
 //! crate does not use and fail on a missing field it relies on (spec §7: never guess); they are
 //! turned into the tools' own shapes ([`model`]) by pure functions ([`parse`]).
 
+pub mod client;
 pub mod error;
 pub mod model;
 pub mod parse;
 pub mod valence;
 
+pub use client::{Answer, BsClient, LE, LP, Outcome};
 pub use error::{BsError, ParseError};
 pub use model::*;

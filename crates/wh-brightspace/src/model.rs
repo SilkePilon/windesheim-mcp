@@ -58,6 +58,18 @@ pub struct ContentTopic {
     pub description: Option<String>,
 }
 
+/// A course's content, or one module of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CourseContent {
+    pub course_id: u64,
+    pub course: String,
+    /// The titles leading to the module shown (empty: the whole course).
+    pub path: Vec<String>,
+    pub modules: Vec<ContentModule>,
+    /// The module's own topics (empty for the whole course: its topics sit in modules).
+    pub topics: Vec<ContentTopic>,
+}
+
 /// A file on Brightspace and how to download it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FileRef {

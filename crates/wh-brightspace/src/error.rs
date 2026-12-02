@@ -52,6 +52,9 @@ pub enum BsError {
     ForeignLink(String),
     #[error("{0}")]
     Io(String),
+    /// An argument of the call is not valid; nothing was asked of Brightspace.
+    #[error("{0}")]
+    Invalid(String),
 }
 
 impl From<PageProblem> for BsError {
