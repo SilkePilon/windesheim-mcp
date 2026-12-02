@@ -278,6 +278,10 @@ fn a_submitted_assignment_links_its_result() {
     let p = parse::uploads(&fixture("uploads_submitted.html")).unwrap();
     assert_eq!(p.assignment_id, 1947974);
     assert_eq!(p.title, "Zwolle - Infrastructuur - DP18 - IP Plan");
+    assert_eq!(
+        p.course.as_deref(),
+        Some("TN ICT Propedeuse BC1 september 26/27")
+    );
     assert_eq!(p.state, wh_ans::UploadState::Submitted);
     assert_eq!(p.result_id, Some(10000001));
     assert_eq!(p.uploads.len(), 1);
@@ -291,6 +295,10 @@ fn a_submitted_assignment_links_its_result() {
 fn an_open_assignment_has_the_upload_and_submit_forms() {
     let p = parse::uploads(&fixture("uploads_open.html")).unwrap();
     assert_eq!(p.assignment_id, 1947976);
+    assert_eq!(
+        p.course.as_deref(),
+        Some("TN ICT Propedeuse BC1 september 26/27")
+    );
     assert_eq!(p.state, wh_ans::UploadState::Open);
     assert_eq!(p.result_id, None);
     assert!(p.uploads.is_empty());

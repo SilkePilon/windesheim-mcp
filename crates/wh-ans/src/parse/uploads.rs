@@ -27,6 +27,14 @@ pub fn uploads(html: &str) -> Result<UploadsPage, ParseError> {
         .select(&sel(r#"a.mdc-tab[href$="/uploads"]"#))
         .find_map(|a| id_after(a.value().attr("href")?, "assignments"))
         .ok_or_else(|| ParseError::new(PAGE, "no uploads tab with the assignment id"))?;
+    // the breadcrumb's course link (`/routing/courses/{id}`)
+    let course = doc
+        .select(&sel(
+            r#"nav.breadcrumb a.breadcrumb-item[href^="/routing/courses/"]"#,
+        ))
+        .next()
+        .map(text)
+        .and_then(non_empty);
     let result_id = doc
         .select(&sel(r#"a[data-cy="result-tab"]"#))
         .find_map(|a| id_after(a.value().attr("href")?, "results"));
@@ -95,6 +103,7 @@ pub fn uploads(html: &str) -> Result<UploadsPage, ParseError> {
     Ok(UploadsPage {
         assignment_id,
         title,
+        course,
         result_id,
         uploads,
         state,

@@ -83,13 +83,22 @@ fn uuid_v4() -> String {
     )
 }
 
-/// The local file: absolute path, name, size and modification time (nanoseconds since the Unix
-/// epoch, as text: JSON numbers lose precision above 2^53).
-fn local_file(path: &Path) -> Result<(PathBuf, String, u64, String), AnsError> {
-    let abs = std::fs::canonicalize(path)
-        .map_err(|e| AnsError::Refused(format!("cannot read {}: {e}", path.display())))?;
-    let meta = std::fs::metadata(&abs)
-        .map_err(|e| AnsError::Refused(format!("cannot read {}: {e}", abs.display())))?;
+/// What the preview and the upload know about the local file.
+#[derive(Debug, PartialEq, Eq)]
+struct LocalFile {
+    /// Absolute, without symlinks.
+    abs: PathBuf,
+    name: String,
+    size: u64,
+    /// Modification time in nanoseconds since the Unix epoch, as text (JSON numbers lose
+    /// precision above 2^53).
+    modified: String,
+    /// `dev:ino` (Unix only).
+    file_id: Option<String>,
+}
+
+/// The file `abs` as `meta` describes it (from `stat` on the path or `fstat` on an open file).
+fn describe(abs: PathBuf, meta: &std::fs::Metadata) -> Result<LocalFile, AnsError> {
     if !meta.is_file() {
         return Err(AnsError::Refused(format!(
             "{} is not a file",
@@ -105,7 +114,75 @@ fn local_file(path: &Path) -> Result<(PathBuf, String, u64, String), AnsError> {
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
-    Ok((abs, name, meta.len(), modified.to_string()))
+    Ok(LocalFile {
+        abs,
+        name,
+        size: meta.len(),
+        modified: modified.to_string(),
+        file_id: file_id(meta),
+    })
+}
+
+#[cfg(unix)]
+fn file_id(meta: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    Some(format!("{}:{}", meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(_: &std::fs::Metadata) -> Option<String> {
+    None
+}
+
+/// The file `path` leads to now (symlinks resolved).
+fn local_file(path: &Path) -> Result<LocalFile, AnsError> {
+    let abs = std::fs::canonicalize(path)
+        .map_err(|e| AnsError::Refused(format!("cannot read {}: {e}", path.display())))?;
+    let meta = std::fs::metadata(&abs)
+        .map_err(|e| AnsError::Refused(format!("cannot read {}: {e}", abs.display())))?;
+    describe(abs, &meta)
+}
+
+/// The file of `plan`, opened, when the path still leads to exactly the file of the preview: the
+/// same path without symlinks, name, size, modification time and (Unix) device and inode, both on
+/// the path and on the open handle (`fstat`), so what is streamed is what was checked.
+async fn open_planned(plan: &UploadPlan) -> Result<(tokio::fs::File, LocalFile), AnsError> {
+    let on_path = local_file(Path::new(&plan.path))?;
+    let changed = || {
+        AnsError::Refused(format!(
+            "{} changed since the preview; nothing was uploaded",
+            plan.path
+        ))
+    };
+    if on_path.abs != Path::new(&plan.path) {
+        return Err(AnsError::Refused(format!(
+            "{} now leads to {}; nothing was uploaded",
+            plan.path,
+            on_path.abs.display()
+        )));
+    }
+    if on_path.name != plan.file_name {
+        return Err(AnsError::Refused(format!(
+            "{} is called {} now, not {}; nothing was uploaded",
+            plan.path, on_path.name, plan.file_name
+        )));
+    }
+    let file = tokio::fs::File::open(&plan.path)
+        .await
+        .map_err(|e| AnsError::Io(format!("{}: {e}", plan.path)))?;
+    let meta = file
+        .metadata()
+        .await
+        .map_err(|e| AnsError::Io(format!("{}: {e}", plan.path)))?;
+    let opened = describe(on_path.abs.clone(), &meta)?;
+    if opened != on_path
+        || opened.size != plan.size_bytes
+        || opened.modified != plan.modified
+        || opened.file_id != plan.file_id
+    {
+        return Err(changed());
+    }
+    Ok((file, opened))
 }
 
 /// Reports the time of every read, so a stalled transfer can be told from a slow one.
@@ -185,7 +262,7 @@ fn short_body(body: &str) -> String {
 }
 
 const AFTER_STORE: &str = "the file is in the object store, but Ans may or may not have registered it; check `ans_result` before uploading again";
-const AFTER_SUBMIT: &str = "the submit request was sent but could not be confirmed; check `ans_result` before trying again";
+const AFTER_SUBMIT: &str = "the submit request may have been sent, but it could not be confirmed; check `ans_result` before trying again";
 
 /// After the first write request of an action nothing may be reported as "run it again": every
 /// failure of a later step (also a sign-out) becomes [`AnsError::Unconfirmed`] naming `what`.
@@ -280,7 +357,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
 
     /// Preview of an upload: checks the file and the assignment, sends nothing.
     pub async fn plan_upload(&self, assignment_id: u64, path: &Path) -> Outcome<UploadPlan> {
-        let (abs, name, size, modified) = match local_file(path) {
+        let file = match local_file(path) {
             Ok(file) => file,
             Err(e) => {
                 return Ok(Answer {
@@ -289,17 +366,19 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                 });
             }
         };
-        let (abs, name, modified) = (&abs, &name, &modified);
+        let file = &file;
         self.read(move |site| async move {
             let page = ans_try!(self.uploads_page(&site, assignment_id).await?);
-            ans_try!(upload_form(&page, name, size));
+            ans_try!(upload_form(&page, &file.name, file.size));
             Ok(Ok(UploadPlan {
                 assignment_id,
                 title: page.title,
-                path: abs.to_string_lossy().into_owned(),
-                file_name: name.clone(),
-                size_bytes: size,
-                modified: modified.clone(),
+                course: page.course,
+                path: file.abs.to_string_lossy().into_owned(),
+                file_name: file.name.clone(),
+                size_bytes: file.size,
+                modified: file.modified.clone(),
+                file_id: file.file_id.clone(),
                 existing: page.uploads,
             }))
         })
@@ -311,21 +390,10 @@ impl<S: SecretStore + 'static> AnsClient<S> {
     pub async fn upload(&self, plan: &UploadPlan) -> Outcome<UploadDone> {
         let idle = self.download_idle;
         self.write(move |site| async move {
+            // the file is described by the open handle, not by what the plan claims
+            let (file, local) = ans_try!(open_planned(plan).await);
+            let (name, size) = (local.name, local.size);
             let page = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
-            // the file is described by the path, not by what the plan claims
-            let (_, name, size, modified) = ans_try!(local_file(Path::new(&plan.path)));
-            if name != plan.file_name {
-                return Ok(Err(AnsError::Refused(format!(
-                    "{} is called {name} now, not {}; nothing was uploaded",
-                    plan.path, plan.file_name
-                ))));
-            }
-            if size != plan.size_bytes || modified != plan.modified {
-                return Ok(Err(AnsError::Refused(format!(
-                    "{} changed since the preview; nothing was uploaded",
-                    plan.path
-                ))));
-            }
             let dz = ans_try!(upload_form(&page, &name, size));
             // the parser requires the token with an upload form
             let csrf = page
@@ -347,12 +415,13 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                 }));
             };
             let mime = mime_guess::from_path(&name).first_raw().unwrap_or("");
+            // where Ans is told about the file: checked before anything is sent
+            let target = ans_try!(ans_url(
+                &site,
+                dz.upload_url.as_deref().unwrap_or("/uploads")
+            ));
 
-            // 2. the object store (the first write)
-            let file = match tokio::fs::File::open(&plan.path).await {
-                Ok(f) => f,
-                Err(e) => return Ok(Err(AnsError::Io(format!("{}: {e}", plan.path)))),
-            };
+            // 2. the object store (the first write), streamed from the checked handle
             let start = Instant::now();
             let last = Arc::new(AtomicU64::new(0));
             let reader = Progress {
@@ -419,10 +488,6 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                     ("upload[file_content_type]".to_owned(), mime.to_owned()),
                     ("uuid".to_owned(), uuid_v4()),
                 ]);
-                let target = ans_try!(ans_url(
-                    &site,
-                    dz.upload_url.as_deref().unwrap_or("/uploads")
-                ));
                 let sent = site
                     .http
                     .client()
@@ -469,6 +534,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
             Ok(Ok(SubmitPlan {
                 assignment_id,
                 title: page.title,
+                course: page.course,
                 uploads: page.uploads,
             }))
         })
@@ -485,6 +551,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
             let now = SubmitPlan {
                 assignment_id: plan.assignment_id,
                 title: page.title.clone(),
+                course: page.course.clone(),
                 uploads: page.uploads.clone(),
             };
             if now.fingerprint() != plan.fingerprint() {

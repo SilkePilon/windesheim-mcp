@@ -110,6 +110,10 @@ async fn an_upload_goes_to_the_object_store_and_is_announced_to_ans() {
         plan.title,
         "Zwolle - Infrastructuur - DP19 - Simulatie Packet Tracer"
     );
+    assert_eq!(
+        plan.course.as_deref(),
+        Some("TN ICT Propedeuse BC1 september 26/27")
+    );
     assert_eq!(plan.file_name, "verslag.pdf");
     assert_eq!(plan.size_bytes, 14);
     assert!(plan.existing.is_empty());
@@ -400,6 +404,7 @@ async fn a_write_after_ans_ended_the_session_is_not_repeated() {
     let plan = wh_ans::SubmitPlan {
         assignment_id: 1947976,
         title: "Zwolle - Infrastructuur - DP19 - Simulatie Packet Tracer".into(),
+        course: None,
         uploads: vec![wh_ans::Upload {
             upload_id: 30000002,
             name: "concept-versie.pdf".into(),
@@ -636,7 +641,7 @@ async fn a_sign_out_while_checking_a_submit_is_unconfirmed() {
     let err = c.submit(&plan).await.unwrap().result.unwrap_err();
     let m = unconfirmed(err);
     assert!(
-        m.contains("submit request was sent") && m.contains("ans_result"),
+        m.contains("submit request may have been sent") && m.contains("ans_result"),
         "{m}"
     );
     assert_eq!(requests(&server, "POST", READY).await.len(), 1);
@@ -767,5 +772,85 @@ async fn a_same_size_change_with_a_new_modification_time_is_noticed() {
     assert!(
         matches!(err, AnsError::Refused(ref m) if m.contains("changed")),
         "{err}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_replaced_with_the_same_size_and_time_is_not_uploaded() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    uploads_page(
+        &server,
+        fixture("uploads_open.html", &base),
+        2,
+        fixture("uploads_open.html", &base),
+    )
+    .await;
+    mount_store_and_ans(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"aaaa");
+    let c = client(&server, dir.path());
+    let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    assert!(plan.file_id.is_some(), "{plan:?}");
+    // another file with the same size and modification time takes its place
+    let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let other = local_file(dir.path(), "other.tmp", b"bbbb");
+    std::fs::File::options()
+        .write(true)
+        .open(&other)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    std::fs::rename(&other, &file).unwrap();
+    let err = c.upload(&plan).await.unwrap().result.unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains("changed")),
+        "{err}"
+    );
+    assert_eq!(requests(&server, "POST", OBJECT).await.len(), 0);
+}
+
+#[tokio::test]
+async fn a_foreign_upload_notice_target_is_refused_before_the_object_store() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let foreign = fixture("uploads_open.html", &base).replace(
+        r#"data-js-dropzone="""#,
+        r#"data-js-dropzone="" data-url="https://evil.example/uploads""#,
+    );
+    uploads_page(&server, foreign.clone(), 2, foreign).await;
+    mount_store_and_ans(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"x");
+    let c = client(&server, dir.path());
+    let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    let err = c.upload(&plan).await.unwrap().result.unwrap_err();
+    assert!(matches!(err, AnsError::ForeignLink(_)), "{err}");
+    assert_eq!(requests(&server, "POST", OBJECT).await.len(), 0);
+    assert_eq!(requests(&server, "POST", "/uploads").await.len(), 0);
+}
+
+#[tokio::test]
+async fn a_submit_plan_names_the_course() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    uploads_page(
+        &server,
+        fixture("uploads_ready.html", &base),
+        1,
+        fixture("uploads_ready.html", &base),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let plan = client(&server, dir.path())
+        .plan_submit(1947976)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(
+        plan.course.as_deref(),
+        Some("TN ICT Propedeuse BC1 september 26/27")
     );
 }

@@ -294,6 +294,8 @@ impl Dropzone {
 pub struct UploadsPage {
     pub assignment_id: u64,
     pub title: String,
+    /// The course in the page's breadcrumb.
+    pub course: Option<String>,
     /// The result, when Ans shows a "Resultaat" tab.
     pub result_id: Option<u64>,
     pub uploads: Vec<Upload>,
@@ -377,6 +379,8 @@ pub struct Downloaded {
 pub struct UploadPlan {
     pub assignment_id: u64,
     pub title: String,
+    /// The course the assignment belongs to (Ans' breadcrumb).
+    pub course: Option<String>,
     /// Absolute path of the local file.
     pub path: String,
     /// The name Ans will list.
@@ -385,6 +389,9 @@ pub struct UploadPlan {
     /// Modification time (nanoseconds since the Unix epoch, as text): a file changed after the
     /// preview is not uploaded.
     pub modified: String,
+    /// The file's device and inode (`dev:ino`, Unix only): a file replaced by another one with
+    /// the same size and time is not uploaded either.
+    pub file_id: Option<String>,
     /// Files already on the uploads page.
     pub existing: Vec<Upload>,
 }
@@ -393,8 +400,12 @@ impl UploadPlan {
     /// The exact action, to bind a confirmation to.
     pub fn fingerprint(&self) -> String {
         format!(
-            "upload\n{}\n{}\n{}\n{}",
-            self.assignment_id, self.path, self.size_bytes, self.modified
+            "upload\n{}\n{}\n{}\n{}\n{}",
+            self.assignment_id,
+            self.path,
+            self.size_bytes,
+            self.modified,
+            self.file_id.as_deref().unwrap_or("-")
         )
     }
 }
@@ -404,6 +415,8 @@ impl UploadPlan {
 pub struct SubmitPlan {
     pub assignment_id: u64,
     pub title: String,
+    /// The course the assignment belongs to (Ans' breadcrumb).
+    pub course: Option<String>,
     pub uploads: Vec<Upload>,
 }
 
