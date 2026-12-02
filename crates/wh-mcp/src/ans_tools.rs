@@ -11,14 +11,15 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{schemars, tool, tool_router};
 use serde::Deserialize;
 use wh_ans::{AnsClient, Answer, Outcome, Phase};
+use wh_session::SessionError;
 
 use crate::DynStore;
 use crate::ans_output::{
     AssignmentOut, AssignmentsOutput, CoursesOutput, DownloadOutput, ResultOutput, SubmitOutput,
-    UploadOutput, WriteState, confirmation_message, submit_summary, upload_summary,
+    UploadOutput, WriteState, confirmation_message, quoted, submit_summary, upload_summary,
 };
-use crate::confirm::{self, Decision};
-use crate::errors::{ans_error_text, renewal_notice, session_error_text};
+use crate::confirm::{self, ConfirmCode, Decision};
+use crate::errors::{ans_error_text, renewal_notice, session_error_text, with_notice};
 use crate::server::WhServer;
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -44,7 +45,8 @@ pub struct ResultArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct DownloadArgs {
-    /// The file: its `upload_id` (from `ans_result`), or an Ans link `/uploads/{id}/download`.
+    /// The file: its `upload_id` (from `ans_result`), or an Ans link `/uploads/{id}/download`
+    /// (links to other hosts are refused).
     pub file: String,
     /// Absolute path of the directory to save into (created when missing); default: the
     /// server's downloads directory.
@@ -57,7 +59,8 @@ pub struct UploadArgs {
     pub assignment: u64,
     /// Absolute path of the local file to upload.
     pub path: String,
-    /// From a `confirmation_required` result, only after the student agreed to its `summary`.
+    /// After a `confirmation_required` result: the confirmation code the student read on their
+    /// screen and gave you. Only the student has it; never guess one.
     pub confirm_token: Option<String>,
 }
 
@@ -65,7 +68,8 @@ pub struct UploadArgs {
 pub struct SubmitArgs {
     /// The assignment id (from `ans_assignments`).
     pub assignment: u64,
-    /// From a `confirmation_required` result, only after the student agreed to its `summary`.
+    /// After a `confirmation_required` result: the confirmation code the student read on their
+    /// screen and gave you. Only the student has it; never guess one.
     pub confirm_token: Option<String>,
 }
 
@@ -73,18 +77,46 @@ pub struct SubmitArgs {
 enum Confirmation {
     Given,
     Declined,
-    /// No form: a token was issued.
-    Token(String),
+    /// No form: a code was shown on the student's screen.
+    CodeShown,
 }
 
-/// The upload id in `file`: digits, or a link containing `/uploads/{id}`.
-fn upload_id(file: &str) -> Option<u64> {
+/// When the client has no forms and the code cannot be shown to the student either.
+pub const NO_WAY_TO_CONFIRM: &str = "no way to show the confirmation code on this system; use \
+an MCP client that supports confirmation forms. Nothing was done.";
+
+/// The upload id in `file`: digits, an Ans path `/uploads/{id}…`, or a link to `/uploads/{id}…`
+/// on Ans itself (`ans`: scheme, host and port must match).
+fn upload_id(file: &str, ans: &url::Url) -> Result<u64, String> {
     let file = file.trim();
     if let Ok(id) = file.parse() {
-        return Some(id);
+        return Ok(id);
     }
-    let rest = &file[file.find("/uploads/")? + "/uploads/".len()..];
-    rest.split(['/', '?']).next()?.parse().ok()
+    let bad = || {
+        format!(
+            "{} is not an upload id or an Ans /uploads/{{id}} link",
+            quoted(file)
+        )
+    };
+    let url = match url::Url::parse(file) {
+        Ok(url) => url,
+        Err(url::ParseError::RelativeUrlWithoutBase) => ans.join(file).map_err(|_| bad())?,
+        Err(_) => return Err(bad()),
+    };
+    if url.scheme() != ans.scheme()
+        || url.host_str() != ans.host_str()
+        || url.port_or_known_default() != ans.port_or_known_default()
+    {
+        return Err(format!(
+            "{} is not an Ans link; only files on Ans can be downloaded",
+            quoted(file)
+        ));
+    }
+    let rest = url.path().strip_prefix("/uploads/").ok_or_else(bad)?;
+    rest.split('/')
+        .next()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(bad)
 }
 
 impl WhServer {
@@ -112,8 +144,8 @@ impl WhServer {
 }
 
 impl WhServer {
-    /// The student's confirmation of the action `fingerprint`: the token passed back, else the
-    /// form, else a new token.
+    /// The student's confirmation of the action `fingerprint`: the code passed back, else the
+    /// form, else a new code shown on the student's screen (never returned to the agent).
     async fn confirmation(
         &self,
         ctx: &RequestContext<RoleServer>,
@@ -129,13 +161,60 @@ impl WhServer {
                 .map_err(|e| e.text(tool))?;
             return Ok(Confirmation::Given);
         }
-        Ok(
-            match confirm::ask(ctx, summary, self.inner.opts.elicit_wait).await {
-                Decision::Confirmed => Confirmation::Given,
-                Decision::Declined => Confirmation::Declined,
-                Decision::NoForm => Confirmation::Token(self.inner.confirms.issue(fingerprint)),
+        match confirm::ask(ctx, summary, self.inner.opts.elicit_wait).await {
+            Decision::Confirmed => Ok(Confirmation::Given),
+            Decision::Declined => Ok(Confirmation::Declined),
+            Decision::NoForm => {
+                let code = self.inner.confirms.issue(fingerprint);
+                let shown = self
+                    .inner
+                    .opts
+                    .confirm_notifier
+                    .show(ConfirmCode {
+                        tool: tool.to_owned(),
+                        code: code.clone(),
+                        summary: summary.to_owned(),
+                    })
+                    .await;
+                match shown {
+                    Ok(()) => Ok(Confirmation::CodeShown),
+                    Err(_) => {
+                        self.inner.confirms.revoke(&code);
+                        Err(NO_WAY_TO_CONFIRM.to_owned())
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ans' answer to a confirmed write and the re-login notice, or the tool's error text.
+    /// `preview_notice` (a re-login while reading the preview) is reported either way. A session
+    /// renewed before the write sent nothing, and the code is used up: a new preview is needed.
+    async fn write_answer<T>(
+        &self,
+        outcome: Outcome<T>,
+        tool: &str,
+        preview_notice: Option<String>,
+    ) -> Result<(T, Option<String>), String> {
+        let relogin = match &outcome {
+            Err(e) => renewal_notice(e.renewal()),
+            Ok(answer) => renewal_notice(answer.renewal),
+        };
+        let notice = preview_notice.or(relogin);
+        match outcome {
+            Err(e) if matches!(e.root(), SessionError::SessionRenewed) => Err(with_notice(
+                format!(
+                    "the Ans session had expired and was renewed without 2FA before anything \
+                     was sent; nothing was sent. Call `{tool}` without `confirm_token` for a new \
+                     preview."
+                ),
+                notice.as_deref(),
+            )),
+            outcome => match self.answer(outcome).await {
+                Ok((value, _)) => Ok((value, notice)),
+                Err(text) => Err(with_notice(text, notice.as_deref())),
             },
-        )
+        }
     }
 }
 
@@ -233,12 +312,7 @@ impl WhServer {
         &self,
         Parameters(args): Parameters<DownloadArgs>,
     ) -> Result<CallToolResult, String> {
-        let id = upload_id(&args.file).ok_or_else(|| {
-            format!(
-                "{:?} is not an upload id or an Ans /uploads/{{id}} link",
-                args.file
-            )
-        })?;
+        let id = upload_id(&args.file, &self.manager()?.endpoints().ans)?;
         let dir = match args.dir.as_deref() {
             Some(d) if Path::new(d).is_absolute() => PathBuf::from(d),
             Some(d) => return Err(format!("`dir` must be an absolute path, not {d:?}")),
@@ -274,9 +348,10 @@ impl WhServer {
     #[tool(
         description = "Upload a local file to an open Ans assignment (it is NOT submitted; that \
                        is `ans_submit`). Only when the student asks. The student confirms a \
-                       summary in a form; a client without forms gets `confirmation_required` \
-                       with a `summary` and a `confirm_token`: show the summary and call again \
-                       with the token only after the student explicitly agreed.",
+                       summary in a form; without forms the result is `confirmation_required` \
+                       and a confirmation code appears on the student's screen: show the \
+                       `summary`, ask the student for the code and call again with it as \
+                       `confirm_token`.",
         annotations(
             title = "Upload a file to Ans",
             read_only_hint = false,
@@ -297,7 +372,7 @@ impl WhServer {
             ));
         }
         let ans = self.ans()?;
-        let (plan, mut notice) = self
+        let (plan, notice) = self
             .answer(
                 ans.plan_upload(args.assignment, Path::new(&args.path))
                     .await,
@@ -308,7 +383,6 @@ impl WhServer {
             state: WriteState::Cancelled,
             summary: summary.clone(),
             plan: plan.clone(),
-            confirm_token: None,
             expires_in_secs: None,
             upload: None,
             uploads: Vec::new(),
@@ -324,26 +398,28 @@ impl WhServer {
                 &fingerprint,
                 &summary,
             )
-            .await?
+            .await
+            .map_err(|e| with_notice(e, notice.as_deref()))?
         {
             Confirmation::Given => {}
             Confirmation::Declined => return Ok(Json(UploadOutput { notice, ..out })),
-            Confirmation::Token(token) => {
+            Confirmation::CodeShown => {
                 let ttl = self.inner.confirms.ttl().as_secs();
                 out.state = WriteState::ConfirmationRequired;
-                out.confirm_token = Some(token);
                 out.expires_in_secs = Some(ttl);
                 out.message = confirmation_message("ans_upload", ttl);
                 return Ok(Json(UploadOutput { notice, ..out }));
             }
         }
-        let (done, n) = self.answer(ans.upload(&plan).await).await?;
-        notice = notice.or(n);
+        let (done, notice) = self
+            .write_answer(ans.upload(&plan).await, "ans_upload", notice)
+            .await?;
         out.state = WriteState::Done;
         out.message = format!(
-            "Uploaded {} to \"{}\". It is not submitted yet: call `ans_submit` when the student \
+            "Uploaded {} to {}. It is not submitted yet: call `ans_submit` when the student \
              wants to submit.",
-            done.upload.name, plan.title
+            quoted(&done.upload.name),
+            quoted(&plan.title)
         );
         out.upload = Some(done.upload);
         out.uploads = done.uploads;
@@ -353,10 +429,10 @@ impl WhServer {
     #[tool(
         description = "Submit an Ans assignment definitively with the files on its uploads page \
                        (Ans' \"Inleveren\"; cannot be undone). Only when the student asks. The \
-                       student confirms a summary in a form; a client without forms gets \
-                       `confirmation_required` with a `summary` and a `confirm_token`: show the \
-                       summary and call again with the token only after the student explicitly \
-                       agreed.",
+                       student confirms a summary in a form; without forms the result is \
+                       `confirmation_required` and a confirmation code appears on the student's \
+                       screen: show the `summary`, ask the student for the code and call again \
+                       with it as `confirm_token`.",
         annotations(
             title = "Submit an Ans assignment",
             read_only_hint = false,
@@ -371,13 +447,12 @@ impl WhServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<Json<SubmitOutput>, String> {
         let ans = self.ans()?;
-        let (plan, mut notice) = self.answer(ans.plan_submit(args.assignment).await).await?;
+        let (plan, notice) = self.answer(ans.plan_submit(args.assignment).await).await?;
         let summary = submit_summary(&plan);
         let mut out = SubmitOutput {
             state: WriteState::Cancelled,
             summary: summary.clone(),
             plan: plan.clone(),
-            confirm_token: None,
             expires_in_secs: None,
             uploads: Vec::new(),
             notice: None,
@@ -392,23 +467,24 @@ impl WhServer {
                 &fingerprint,
                 &summary,
             )
-            .await?
+            .await
+            .map_err(|e| with_notice(e, notice.as_deref()))?
         {
             Confirmation::Given => {}
             Confirmation::Declined => return Ok(Json(SubmitOutput { notice, ..out })),
-            Confirmation::Token(token) => {
+            Confirmation::CodeShown => {
                 let ttl = self.inner.confirms.ttl().as_secs();
                 out.state = WriteState::ConfirmationRequired;
-                out.confirm_token = Some(token);
                 out.expires_in_secs = Some(ttl);
                 out.message = confirmation_message("ans_submit", ttl);
                 return Ok(Json(SubmitOutput { notice, ..out }));
             }
         }
-        let (done, n) = self.answer(ans.submit(&plan).await).await?;
-        notice = notice.or(n);
+        let (done, notice) = self
+            .write_answer(ans.submit(&plan).await, "ans_submit", notice)
+            .await?;
         out.state = WriteState::Done;
-        out.message = format!("\"{}\" is submitted.", done.title);
+        out.message = format!("{} is submitted.", quoted(&done.title));
         out.uploads = done.uploads;
         Ok(Json(SubmitOutput { notice, ..out }))
     }
@@ -419,14 +495,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn upload_ids_from_ids_and_links() {
-        assert_eq!(upload_id("30000001"), Some(30000001));
-        assert_eq!(upload_id(" 30000001 "), Some(30000001));
-        assert_eq!(upload_id("/uploads/30000001/download"), Some(30000001));
+    fn upload_ids_from_ids_and_ans_links_only() {
+        let ans: url::Url = "https://ans.app/".parse().unwrap();
+        assert_eq!(upload_id("30000001", &ans), Ok(30000001));
+        assert_eq!(upload_id(" 30000001 ", &ans), Ok(30000001));
+        assert_eq!(upload_id("/uploads/30000001/download", &ans), Ok(30000001));
         assert_eq!(
-            upload_id("https://ans.app/uploads/30000001/download?x=1"),
-            Some(30000001)
+            upload_id("https://ans.app/uploads/30000001/download?x=1", &ans),
+            Ok(30000001)
         );
-        assert_eq!(upload_id("werkstuk.pdf"), None);
+        assert_eq!(
+            upload_id("https://ans.app:443/uploads/30000001", &ans),
+            Ok(30000001)
+        );
+        for foreign in [
+            "https://evil.example/uploads/30000001/download",
+            "https://ans.app.evil.example/uploads/30000001/download",
+            "http://ans.app/uploads/30000001/download",
+            "https://ans.app:8443/uploads/30000001/download",
+        ] {
+            let e = upload_id(foreign, &ans).unwrap_err();
+            assert!(e.contains("not an Ans link"), "{foreign}: {e}");
+        }
+        for bad in ["werkstuk.pdf", "/results/1/uploads/30000001", "/uploads/x"] {
+            let e = upload_id(bad, &ans).unwrap_err();
+            assert!(e.contains("not an upload id"), "{bad}: {e}");
+        }
     }
 }

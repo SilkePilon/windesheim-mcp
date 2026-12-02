@@ -37,6 +37,14 @@ pub fn session_error_text(e: &SessionError, own_login_running: bool) -> String {
     }
 }
 
+/// `text` with `notice` appended, unless it already says it.
+pub fn with_notice(text: String, notice: Option<&str>) -> String {
+    match notice {
+        Some(n) if !text.contains(n) => format!("{text} {n}"),
+        _ => text,
+    }
+}
+
 /// [`ANS_RELOGIN_NOTICE`] when a silent Ans re-login happened (for the `notice` field of a
 /// successful result).
 pub fn renewal_notice(renewal: Renewal) -> Option<String> {
@@ -143,6 +151,14 @@ mod tests {
             renewal_notice(Renewal::SilentAnsRelogin).as_deref(),
             Some(ANS_RELOGIN_NOTICE)
         );
+    }
+
+    #[test]
+    fn a_notice_is_appended_once() {
+        let once = with_notice("failed".into(), Some(ANS_RELOGIN_NOTICE));
+        assert_eq!(once, format!("failed {ANS_RELOGIN_NOTICE}"));
+        assert_eq!(with_notice(once.clone(), Some(ANS_RELOGIN_NOTICE)), once);
+        assert_eq!(with_notice("failed".into(), None), "failed");
     }
 
     #[test]

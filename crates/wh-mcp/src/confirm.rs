@@ -1,13 +1,17 @@
 //! Confirmation of write actions (spec §2, §5): the student confirms in a form (elicitation)
-//! with a summary of what will happen; a client without forms gets a preview with a one-time
-//! `confirm_token` (random, short-lived, bound to the exact action) to pass back after the
-//! student agreed in the chat.
+//! with a summary of what will happen. A client that cannot show forms gets a preview, and the
+//! student gets a one-time confirmation code on their own screen (a desktop notification, never
+//! the tool result): the agent cannot confirm on the student's behalf, it has to ask the student
+//! for the code. The code is short (8 Crockford base32 characters, 40 bits), bound to the exact
+//! action, used up by every attempt and valid for a few minutes.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::fmt;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rmcp::service::{ElicitationError, RequestContext, RoleServer};
+use rmcp::model::ProtocolVersion;
+use rmcp::service::{ElicitationError, RequestContext, RoleServer, ServiceError};
 use rmcp::{elicit_safe, schemars};
 use serde::{Deserialize, Serialize};
 
@@ -19,35 +23,116 @@ pub struct ConfirmInput {
 }
 elicit_safe!(ConfirmInput);
 
-/// What the student answered in the form.
+/// What came of the confirmation form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Confirmed,
-    /// Declined, cancelled, or `confirm: false`.
+    /// Declined, cancelled, `confirm: false`, or the form failed (timeout, an answer that is not
+    /// the form's, no content, a transport error): nothing is done and no code is issued.
     Declined,
-    /// No form: the client has no elicitation, cannot send requests to the client (protocol
-    /// 2026-07-28), or did not answer in time. The `confirm_token` fallback applies.
+    /// The client cannot show forms (no form elicitation, or protocol 2026-07-28, which forbids
+    /// server-to-client requests): the code on the student's screen applies.
     NoForm,
+}
+
+/// Whether rmcp refused the request because the protocol (2026-07-28 or later) forbids
+/// server-to-client requests.
+fn outbound_forbidden(e: &ElicitationError) -> bool {
+    matches!(e, ElicitationError::Service(ServiceError::McpError(data))
+        if data.message.contains("server-to-client requests are not allowed"))
+}
+
+/// What an elicitation answer means for a write.
+pub fn decide(answer: Result<Option<ConfirmInput>, ElicitationError>) -> Decision {
+    match answer {
+        Ok(Some(ConfirmInput { confirm: true })) => Decision::Confirmed,
+        Err(ElicitationError::CapabilityNotSupported) => Decision::NoForm,
+        Err(e) if outbound_forbidden(&e) => Decision::NoForm,
+        // a "no", a dismissed form, and every failure: cancelled, never a code
+        Ok(_) | Err(_) => Decision::Declined,
+    }
 }
 
 /// Ask the student to confirm `summary` in a form, waiting at most `wait`.
 pub async fn ask(ctx: &RequestContext<RoleServer>, summary: &str, wait: Duration) -> Decision {
-    let message = format!("{summary}\n\nConfirm?");
-    match ctx
-        .peer
-        .elicit_with_timeout::<ConfirmInput>(message, Some(wait))
-        .await
+    if ctx
+        .protocol_version()
+        .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28)
     {
-        Ok(Some(ConfirmInput { confirm: true })) => Decision::Confirmed,
-        Ok(Some(ConfirmInput { confirm: false }))
-        | Err(ElicitationError::UserDeclined | ElicitationError::UserCancelled) => {
-            Decision::Declined
-        }
-        Ok(None) | Err(_) => Decision::NoForm,
+        return Decision::NoForm;
+    }
+    let message = format!("{summary}\n\nConfirm?");
+    decide(
+        ctx.peer
+            .elicit_with_timeout::<ConfirmInput>(message, Some(wait))
+            .await,
+    )
+}
+
+/// A confirmation code for the student's screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmCode {
+    /// The tool the code confirms (`ans_upload`, `ans_submit`).
+    pub tool: String,
+    /// 8 characters, Crockford base32.
+    pub code: String,
+    /// What the student agrees to by giving the code.
+    pub summary: String,
+}
+
+type ShowFn = dyn Fn(&ConfirmCode) -> Result<(), String> + Send + Sync;
+
+/// Shows a confirmation code to the student only (a desktop notification; tests capture it).
+/// `Err` when it cannot be shown: then no code is offered at all.
+#[derive(Clone)]
+pub struct Notifier(Arc<ShowFn>);
+
+impl Notifier {
+    pub fn new(show: impl Fn(&ConfirmCode) -> Result<(), String> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(show))
+    }
+
+    /// A desktop notification that stays until the student closes it (never stdout: that is
+    /// the MCP transport). No notification service (headless, no D-Bus daemon) is an error.
+    pub fn desktop() -> Self {
+        Self::new(|c: &ConfirmCode| {
+            notify_rust::Notification::new()
+                .summary(&format!("Windesheim confirmation code: {}", c.code))
+                .body(&format!(
+                    "{}\n\nOnly if you agree, give the assistant this code: {}",
+                    markup_safe(&c.summary),
+                    c.code
+                ))
+                .timeout(notify_rust::Timeout::Never)
+                .show()
+                .map(drop)
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    /// Show `code` (off the async worker threads: D-Bus and OS calls block).
+    pub async fn show(&self, code: ConfirmCode) -> Result<(), String> {
+        let show = self.0.clone();
+        tokio::task::spawn_blocking(move || show(&code))
+            .await
+            .map_err(|e| e.to_string())?
     }
 }
 
-/// Why a `confirm_token` was not accepted. The token is used up in every case.
+impl fmt::Debug for Notifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Notifier")
+    }
+}
+
+/// `s` without the characters some notification services read as markup.
+fn markup_safe(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Why a confirmation code was not accepted. The code is used up in every case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenError {
     Unknown,
@@ -57,7 +142,7 @@ pub enum TokenError {
 }
 
 impl TokenError {
-    /// The tool's error text; `tool` is the tool to call again without a token.
+    /// The tool's error text; `tool` is the tool to call again without a code.
     pub fn text(self, tool: &str) -> String {
         let why = match self {
             TokenError::Unknown => "this confirm_token is unknown or was already used",
@@ -71,12 +156,30 @@ impl TokenError {
     }
 }
 
+/// Crockford's base32 alphabet (no I, L, O, U).
+const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const CODE_LEN: usize = 8;
+
+/// A code as the student typed it: case, spaces and dashes do not matter, and I/L read as 1, O
+/// as 0 (Crockford).
+fn normalize(typed: &str) -> String {
+    typed
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| match c.to_ascii_uppercase() {
+            'I' | 'L' => '1',
+            'O' => '0',
+            c => c,
+        })
+        .collect()
+}
+
 struct Pending {
     fingerprint: String,
     expires: Instant,
 }
 
-/// One-time tokens, each bound to one action's fingerprint.
+/// One-time codes, each bound to one action's fingerprint.
 pub struct ConfirmTokens {
     ttl: Duration,
     pending: Mutex<HashMap<String, Pending>>,
@@ -94,35 +197,54 @@ impl ConfirmTokens {
         self.ttl
     }
 
-    /// A new token (128 random bits, hex) for the action `fingerprint`.
+    /// A new code (8 random Crockford base32 characters) for the action `fingerprint`.
     pub fn issue(&self, fingerprint: &str) -> String {
-        let mut raw = [0u8; 16];
-        rand::fill(&mut raw);
-        let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
         let now = Instant::now();
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.retain(|_, p| p.expires > now);
+        let code = loop {
+            let mut raw = [0u8; CODE_LEN];
+            rand::fill(&mut raw);
+            let code: String = raw
+                .iter()
+                .map(|b| char::from(ALPHABET[usize::from(b & 31)]))
+                .collect();
+            if !pending.contains_key(&code) {
+                break code;
+            }
+        };
         pending.insert(
-            token.clone(),
+            code.clone(),
             Pending {
                 fingerprint: fingerprint.to_owned(),
                 expires: now + self.ttl,
             },
         );
-        token
+        code
     }
 
-    /// Use `token` for the action `fingerprint`; the token is gone afterwards either way.
-    pub fn redeem(&self, token: &str, fingerprint: &str) -> Result<(), TokenError> {
+    /// Withdraw `code` (it could not be shown).
+    pub fn revoke(&self, code: &str) {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let p = pending.remove(token).ok_or(TokenError::Unknown)?;
-        if Instant::now() >= p.expires {
-            return Err(TokenError::Expired);
+        pending.remove(code);
+    }
+
+    /// Use `typed` for the action `fingerprint`. The code is gone afterwards either way, and a
+    /// failed attempt also withdraws every code of `fingerprint`: guessing costs the real code.
+    pub fn redeem(&self, typed: &str, fingerprint: &str) -> Result<(), TokenError> {
+        let code = normalize(typed);
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let found = pending.remove(&code);
+        let result = match found {
+            None => Err(TokenError::Unknown),
+            Some(p) if Instant::now() >= p.expires => Err(TokenError::Expired),
+            Some(p) if p.fingerprint != fingerprint => Err(TokenError::Mismatch),
+            Some(_) => Ok(()),
+        };
+        if result.is_err() {
+            pending.retain(|_, p| p.fingerprint != fingerprint);
         }
-        if p.fingerprint != fingerprint {
-            return Err(TokenError::Mismatch);
-        }
-        Ok(())
+        result
     }
 }
 
@@ -131,21 +253,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_token_works_once_and_only_for_its_action() {
+    fn a_code_works_once_and_only_for_its_action() {
         let tokens = ConfirmTokens::new(Duration::from_secs(60));
         let t = tokens.issue("upload a");
-        assert_eq!(t.len(), 32);
+        assert_eq!(t.len(), 8);
+        assert!(t.bytes().all(|b| ALPHABET.contains(&b)), "{t}");
         assert_eq!(tokens.redeem(&t, "upload b"), Err(TokenError::Mismatch));
         // used up by the failed attempt
         assert_eq!(tokens.redeem(&t, "upload a"), Err(TokenError::Unknown));
         let t = tokens.issue("upload a");
-        assert_ne!(t, tokens.issue("upload a"));
+        assert_ne!(t, tokens.issue("upload b"));
         assert_eq!(tokens.redeem(&t, "upload a"), Ok(()));
         assert_eq!(tokens.redeem(&t, "upload a"), Err(TokenError::Unknown));
     }
 
     #[test]
-    fn tokens_expire() {
+    fn codes_are_typed_loosely() {
+        let tokens = ConfirmTokens::new(Duration::from_secs(60));
+        let t = tokens.issue("submit");
+        let typed = format!(" {}-{} ", &t[..4], &t[4..]).to_lowercase();
+        assert_eq!(tokens.redeem(&typed, "submit"), Ok(()));
+        assert_eq!(normalize("oIl0-abcd"), "0110ABCD");
+    }
+
+    #[test]
+    fn a_wrong_code_withdraws_the_actions_codes() {
+        let tokens = ConfirmTokens::new(Duration::from_secs(60));
+        let t = tokens.issue("submit");
+        let other = tokens.issue("upload");
+        let wrong = if t == "00000000" {
+            "11111111"
+        } else {
+            "00000000"
+        };
+        assert_eq!(tokens.redeem(wrong, "submit"), Err(TokenError::Unknown));
+        assert_eq!(tokens.redeem(&t, "submit"), Err(TokenError::Unknown));
+        // another action's code stays
+        assert_eq!(tokens.redeem(&other, "upload"), Ok(()));
+    }
+
+    #[test]
+    fn a_revoked_code_is_unknown() {
+        let tokens = ConfirmTokens::new(Duration::from_secs(60));
+        let t = tokens.issue("submit");
+        tokens.revoke(&t);
+        assert_eq!(tokens.redeem(&t, "submit"), Err(TokenError::Unknown));
+    }
+
+    #[test]
+    fn codes_expire() {
         let tokens = ConfirmTokens::new(Duration::ZERO);
         let t = tokens.issue("submit");
         assert_eq!(tokens.redeem(&t, "submit"), Err(TokenError::Expired));
@@ -154,5 +310,51 @@ mod tests {
                 .text("ans_submit")
                 .contains("`ans_submit` without")
         );
+    }
+
+    #[test]
+    fn only_a_client_without_forms_gets_a_code() {
+        use rmcp::ErrorData;
+        assert_eq!(
+            decide(Ok(Some(ConfirmInput { confirm: true }))),
+            Decision::Confirmed
+        );
+        assert_eq!(
+            decide(Err(ElicitationError::CapabilityNotSupported)),
+            Decision::NoForm
+        );
+        let forbidden = ErrorData::invalid_request(
+            "server-to-client requests are not allowed on protocol 2026-07-28 or later; return \
+             InputRequiredResult instead",
+            None,
+        );
+        assert_eq!(
+            decide(Err(ElicitationError::Service(ServiceError::McpError(
+                forbidden
+            )))),
+            Decision::NoForm
+        );
+        for failed in [
+            Ok(None),
+            Ok(Some(ConfirmInput { confirm: false })),
+            Err(ElicitationError::UserDeclined),
+            Err(ElicitationError::UserCancelled),
+            Err(ElicitationError::NoContent),
+            Err(ElicitationError::Service(ServiceError::Timeout {
+                timeout: Duration::from_secs(1),
+            })),
+            Err(ElicitationError::Service(ServiceError::TransportClosed)),
+            Err(ElicitationError::ParseError {
+                error: serde_json::from_str::<bool>("x").unwrap_err(),
+                data: serde_json::json!({ "confirm": "yes" }),
+            }),
+        ] {
+            assert_eq!(decide(failed), Decision::Declined);
+        }
+    }
+
+    #[test]
+    fn notification_text_is_not_markup() {
+        assert_eq!(markup_safe("<b>A & B</b>"), "&lt;b&gt;A &amp; B&lt;/b&gt;");
     }
 }

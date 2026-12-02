@@ -394,6 +394,11 @@ impl<S: SecretStore + 'static> SessionManager<S> {
         &self.account
     }
 
+    /// The sites' base URLs.
+    pub fn endpoints(&self) -> &Endpoints {
+        &self.ep
+    }
+
     /// The state directory: session file, debug dumps (`debug/`) and the default downloads dir.
     pub fn state_dir(&self) -> &Path {
         &self.state_dir

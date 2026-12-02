@@ -15,7 +15,7 @@ use wh_ans::AnsClient;
 use wh_auth::AdfsOptions;
 use wh_session::{SessionError, SourceState};
 
-use crate::confirm::ConfirmTokens;
+use crate::confirm::{ConfirmTokens, Notifier};
 use crate::errors::session_error_text;
 use crate::job::{LoginJob, Progress};
 use crate::output::{LoginOutput, LogoutOutput, StatusOutput};
@@ -37,9 +37,10 @@ assignment's state, uploaded files, points per criterion, chosen rubric level, a
 descriptions and teacher comments, and `ans_download` saves a file (by `upload_id`). Ans allows one \
 session per student: when a result has a `notice`, tell the student that their Ans session in the \
 browser ended. `ans_upload` and `ans_submit` change Ans: call them only when the student asks; the \
-student confirms in a form, or the result is `confirmation_required` with a `summary` and a \
-`confirm_token`: show the summary, and only after the student explicitly agrees call the tool again \
-with the token. Submitting is definitive.";
+student confirms in a form, or the result is `confirmation_required` with a `summary`: a \
+confirmation code then appears on the student's screen. Show the summary, ask the student for the \
+code, and call the tool again with the same arguments and the code as `confirm_token`. Never guess \
+or invent a code. Submitting is definitive.";
 
 pub const NO_ACCOUNT: &str =
     "no Windesheim account is configured; the student runs `windesheim-mcp setup` in a terminal";
@@ -61,8 +62,11 @@ pub struct ServerOptions {
     pub downloads_dir: Option<PathBuf>,
     /// The current local Dutch time (`2026-12-02T09:30`) for assignment phases; tests fix it.
     pub now: fn() -> String,
-    /// How long a write tool's `confirm_token` stays valid.
+    /// How long a write tool's confirmation code stays valid.
     pub confirm_ttl: Duration,
+    /// Shows a write tool's confirmation code to the student only, when the client has no forms
+    /// (default: a desktop notification).
+    pub confirm_notifier: Notifier,
 }
 
 impl Default for ServerOptions {
@@ -76,6 +80,7 @@ impl Default for ServerOptions {
             downloads_dir: None,
             now: wh_ans::when::amsterdam_now,
             confirm_ttl: Duration::from_secs(600),
+            confirm_notifier: Notifier::desktop(),
         }
     }
 }
@@ -86,7 +91,7 @@ pub(crate) struct Inner {
     /// The Ans client on the same manager.
     pub(crate) ans: Result<AnsClient<DynStore>, String>,
     pub(crate) opts: ServerOptions,
-    /// One-time tokens of write previews (`ans_upload`, `ans_submit`).
+    /// One-time confirmation codes of write previews (`ans_upload`, `ans_submit`).
     pub(crate) confirms: ConfirmTokens,
     /// The current or last login job of this server.
     job: Mutex<Option<Arc<LoginJob>>>,
