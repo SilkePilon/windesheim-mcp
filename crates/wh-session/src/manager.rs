@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use wh_auth::entra::{self, TokenSet, now};
-use wh_auth::sites::{login_ans, login_brightspace, same_site};
+use wh_auth::sites::{login_ans, login_brightspace, same_site, silent_sign_in_possible};
 use wh_auth::{
     AdfsOptions, AuthError, Credentials, Endpoints, MfaHandler, Mode, NoInteraction, is_adfs,
 };
@@ -53,8 +53,8 @@ impl std::fmt::Display for Source {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SourceState {
     Active,
-    /// The site's own session is gone, but it renews without 2FA on the next request (ADFS SSO
-    /// session cookie, or a mijn refresh token).
+    /// The site's own session is gone, but it renews without 2FA on the next request: the
+    /// identity provider (ADFS or SURFconext) was checked to still sign the student in.
     Renewable,
     LoginRequired,
     Error {
@@ -800,37 +800,70 @@ impl<S: SecretStore + 'static> SessionManager<S> {
         Ok(page.status == 200 && page.body.trim_start().starts_with('{'))
     }
 
-    /// Whether the jar holds an ADFS SSO session (`MSISAuth*` cookies on the ADFS host), with
-    /// which Ans and Brightspace log in again without 2FA.
-    fn has_adfs_sso(&self, http: &Http) -> bool {
-        self.ep
-            .adfs
-            .join("/adfs/ls/")
-            .ok()
-            .and_then(|u| wh_http::cookie_names(http.cookies(), &u).ok())
-            .is_some_and(|names| names.iter().any(|n| n.starts_with("MSISAuth")))
+    /// `Renewable` when a silent sign-in to `site` (from `start`) would succeed, else
+    /// `LoginRequired`; checked without starting a site session (see [`silent_sign_in_possible`]).
+    async fn renewable(
+        &self,
+        http: &Http,
+        start: Result<url::Url, url::ParseError>,
+        site: &url::Url,
+    ) -> SourceState {
+        let result = match start {
+            Ok(start) => silent_sign_in_possible(http, &start, site).await,
+            Err(e) => Err(AuthError::from(e)),
+        };
+        match result {
+            Ok(true) => SourceState::Renewable,
+            Ok(false) => SourceState::LoginRequired,
+            Err(e) => SourceState::Error {
+                message: self.dumped(e).to_string(),
+            },
+        }
     }
 
-    /// Current state per source, without any login attempt. A source whose own session is gone
-    /// but that renews silently on the next request is `Renewable`, not `LoginRequired`.
+    /// Current state per source, without 2FA and without starting a new Ans or Brightspace
+    /// session. A source whose own session is gone is `Renewable` only when its silent sign-in
+    /// was checked to work up to the identity provider (the ADFS or SURFconext session can have
+    /// expired although its cookies are still stored). An expired mijn token is renewed (refresh
+    /// token or silent sign-in), so mijn is `Active` or `LoginRequired` (also without a token).
     pub async fn status(&self) -> Result<Status, SessionError> {
         // saved also when the call is cancelled
         let mut open = self.open_saving().await?;
-        let sso = self.has_adfs_sso(&open.http);
-        let state = |r: Result<bool, SessionError>| match r {
+        let ans = match self.probe_ans(&open.http).await {
             Ok(true) => SourceState::Active,
-            Ok(false) if sso => SourceState::Renewable,
-            Ok(false) => SourceState::LoginRequired,
+            Ok(false) => {
+                self.renewable(&open.http, Ok(self.ep.ans_login_url()), &self.ep.ans)
+                    .await
+            }
             Err(e) => SourceState::Error {
                 message: e.to_string(),
             },
         };
-        let ans = state(self.probe_ans(&open.http).await);
-        let bs = state(self.probe_brightspace(&open.http).await);
-        let mijn = match open.data.mijn_token.as_ref() {
-            Some(t) if t.valid_for(0) => SourceState::Active,
-            Some(t) if t.refresh_token.is_some() => SourceState::Renewable,
-            _ => SourceState::LoginRequired,
+        let bs = match self.probe_brightspace(&open.http).await {
+            Ok(true) => SourceState::Active,
+            Ok(false) => {
+                self.renewable(
+                    &open.http,
+                    self.ep.brightspace.join("/d2l/login"),
+                    &self.ep.brightspace,
+                )
+                .await
+            }
+            Err(e) => SourceState::Error {
+                message: e.to_string(),
+            },
+        };
+        // without any token there is nothing to renew: mijn's first token comes from `login`
+        let mijn = if open.data.mijn_token.is_none() {
+            SourceState::LoginRequired
+        } else {
+            match self.ensure_mijn(&mut open, false).await {
+                Ok(()) => SourceState::Active,
+                Err(AuthError::LoginRequired) => SourceState::LoginRequired,
+                Err(e) => SourceState::Error {
+                    message: self.dumped(e).to_string(),
+                },
+            }
         };
         open.save()?;
         Ok(Status {

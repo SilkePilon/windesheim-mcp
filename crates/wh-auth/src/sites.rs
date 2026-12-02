@@ -4,6 +4,7 @@ use url::Url;
 use wh_http::{Http, Page};
 
 use crate::adfs::{self, MfaHandler, Mode};
+use crate::adfs_page::{AdfsPage, classify};
 use crate::endpoints::{Endpoints, is_adfs};
 use crate::error::{AuthError, site_changed};
 
@@ -72,4 +73,43 @@ pub async fn login_brightspace<H: MfaHandler>(
             "Brightspace login did not reach /d2l/home",
         ))
     }
+}
+
+/// Hand-offs between identity providers followed by [`silent_sign_in_possible`].
+const MAX_HOPS: usize = 6;
+
+/// Whether signing in to `site` from `start` would succeed without asking the student anything,
+/// found without finishing that sign-in. The SSO hand-offs are followed only through the identity
+/// providers (SURFconext, ADFS); nothing is posted back to `site`, so no new site session starts
+/// (Ans allows one session per user: a status check must not end the student's browser session).
+///
+/// `true` when ADFS answers with its sign-in hand-off, or when an identity provider hands the
+/// sign-in straight back to `site`. `false` when ADFS asks for the password or 2FA, or a page
+/// needs the student (SURFconext's account picker, SURFsecureID, …).
+pub async fn silent_sign_in_possible(
+    http: &Http,
+    start: &Url,
+    site: &Url,
+) -> Result<bool, AuthError> {
+    let mut page = http.get(start).await?;
+    for _ in 0..MAX_HOPS {
+        if adfs::is_surf_secure_id(&page.url) {
+            return Ok(false);
+        }
+        if is_adfs(&page.url) {
+            return Ok(matches!(classify(&page.body), AdfsPage::Done));
+        }
+        let Some(form) = wh_http::find_autopost(&page.body) else {
+            return Ok(false);
+        };
+        let action = page.url.join(form.action.as_deref().unwrap_or(""))?;
+        if same_site(&action, site) {
+            return Ok(true);
+        }
+        page = http.submit(&page.url, &form).await?;
+    }
+    Err(site_changed(
+        &page,
+        "sign-in kept handing off between identity providers",
+    ))
 }

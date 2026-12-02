@@ -494,9 +494,101 @@ fn states(st: &wh_session::Status) -> Vec<(Source, SourceState)> {
         .collect()
 }
 
+/// Ans and Brightspace start their sign-in at ADFS (as through SURFconext with a known IdP).
+async fn sign_in_starts_at_adfs(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/saml/surf/index"))
+        .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ"))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/d2l/login"))
+        .respond_with(redirect("/adfs/ls/?SAMLRequest=REQ2"))
+        .mount(server)
+        .await;
+}
+
+async fn refresh_ok(server: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/tenant/oauth2/v2.0/token"))
+        .and(body_string_contains("refresh_token=rt"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "AT-NEW", "expires_in": 3600, "scope": "s"
+        })))
+        .mount(server)
+        .await;
+}
+
+async fn posts_to(server: &MockServer, at: &str) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST" && r.url.path() == at)
+        .count()
+}
+
 #[tokio::test]
-async fn status_reports_renewable_sessions() {
+async fn status_reports_renewable_sessions_without_starting_one() {
     let server = sites_logged_out().await;
+    sign_in_starts_at_adfs(&server).await;
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .mount(&server)
+        .await;
+    refresh_ok(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_session(
+        &server,
+        dir.path(),
+        &["MSISAuth=sso; Path=/adfs"],
+        Some(expired_token(Some("rt"))),
+    );
+    let st = m.status().await.unwrap();
+    assert_eq!(
+        states(&st),
+        vec![
+            (Source::Ans, SourceState::Renewable),
+            (Source::Brightspace, SourceState::Renewable),
+            // an expired mijn token is renewed right away
+            (Source::Mijn, SourceState::Active),
+        ]
+    );
+    let json = serde_json::to_value(&st.sources[0]).unwrap();
+    assert_eq!(json["state"], "renewable");
+    // ADFS's hand-off is never posted on: no new site session (Ans allows one per user)
+    assert_eq!(posts_to(&server, "/surf/consume").await, 0);
+    let data = wh_session::SessionFile::new(dir.path()).load(&KEY).unwrap();
+    assert_eq!(data.mijn_token.unwrap().access_token, "AT-NEW");
+}
+
+#[tokio::test]
+async fn status_is_login_required_when_adfs_asks_for_a_login_despite_stored_sso_cookies() {
+    // the stored ADFS SSO cookies outlived the ADFS session: ADFS shows its login form again
+    let server = sites_logged_out().await;
+    sign_in_starts_at_adfs(&server).await;
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(html(fixture("adfs_login.html", &base)))
+        .mount(&server)
+        .await;
+    // the mijn refresh token expired too, and its silent sign-in also ends at the ADFS login
+    Mock::given(method("POST"))
+        .and(path("/tenant/oauth2/v2.0/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "error": "invalid_grant"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tenant/oauth2/v2.0/authorize"))
+        .respond_with(redirect("/adfs/ls/?wa=wsignin1.0"))
+        .mount(&server)
+        .await;
     let dir = tempfile::tempdir().unwrap();
     let m = manager_with_session(
         &server,
@@ -508,35 +600,61 @@ async fn status_reports_renewable_sessions() {
     assert_eq!(
         states(&st),
         vec![
-            (Source::Ans, SourceState::Renewable),
-            (Source::Brightspace, SourceState::Renewable),
-            (Source::Mijn, SourceState::Renewable),
-        ]
-    );
-    let json = serde_json::to_value(&st.sources[0]).unwrap();
-    assert_eq!(json["state"], "renewable");
-}
-
-#[tokio::test]
-async fn status_without_sso_cookie_or_refresh_token_is_login_required() {
-    let server = sites_logged_out().await;
-    let dir = tempfile::tempdir().unwrap();
-    // an ADFS cookie that is not the SSO session cookie does not count
-    let m = manager_with_session(
-        &server,
-        dir.path(),
-        &["MSISLoopDetectionCookie=x; Path=/adfs"],
-        Some(expired_token(None)),
-    );
-    let st = m.status().await.unwrap();
-    assert_eq!(
-        states(&st),
-        vec![
             (Source::Ans, SourceState::LoginRequired),
             (Source::Brightspace, SourceState::LoginRequired),
             (Source::Mijn, SourceState::LoginRequired),
         ]
     );
+    assert_eq!(
+        posts_to(&server, "/adfs/ls/").await,
+        0,
+        "no password was sent"
+    );
+}
+
+#[tokio::test]
+async fn status_is_login_required_at_surfconexts_account_picker() {
+    // SURFconext's own session is gone: it asks which account to use (Brightspace's entry)
+    let server = sites_logged_out().await;
+    Mock::given(method("GET"))
+        .and(path("/d2l/login"))
+        .respond_with(redirect("/authentication/idp/single-sign-on"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/authentication/idp/single-sign-on"))
+        .respond_with(html(
+            r#"<form class="wayf__search" method="post" action="/authentication/idp/process-wayf"><input type="hidden" name="ID" value="x"><input name="idp" value=""></form>"#.into(),
+        ))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_session(&server, dir.path(), &["MSISAuth=sso; Path=/adfs"], None);
+    let st = m.status().await.unwrap();
+    assert_eq!(st.sources[1].state, SourceState::LoginRequired);
+    assert_eq!(
+        posts_to(&server, "/authentication/idp/process-wayf").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn status_is_renewable_when_the_identity_provider_hands_back_to_the_site_at_once() {
+    // SURFconext still knows the student and answers Ans directly; that answer is not posted
+    let server = sites_logged_out().await;
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/saml/surf/index"))
+        .respond_with(html(fixture("autopost_saml.html", &base)))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let st = manager_with_session(&server, dir.path(), &[], None)
+        .status()
+        .await
+        .unwrap();
+    assert_eq!(st.sources[0].state, SourceState::Renewable);
+    assert_eq!(posts_to(&server, "/surf/consume").await, 0);
 }
 
 #[tokio::test]
