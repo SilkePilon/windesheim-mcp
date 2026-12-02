@@ -149,9 +149,12 @@ impl DeadlinesOutput {
 pub struct WhatsNewOutput {
     /// Per source (`ans`, `brightspace`, `mijn`): since when it was looked at (local time).
     pub since: BTreeMap<String, String>,
-    /// The "last seen" markers moved to now (no `since` was given), so the next call shows
-    /// only what comes after this one.
-    pub marked: bool,
+    /// Per source: its "last seen" marker moved to now and was saved (no `since` was given and
+    /// every read of the source worked), so the next call shows only what comes after this one.
+    pub marked: BTreeMap<String, bool>,
+    /// Sources looked at for the first time (one week back; their assignments are only
+    /// remembered, so new ones show from the next call on).
+    pub first_look: Vec<String>,
     /// Newest first; newly listed assignments (no time of their own) last.
     pub items: Vec<Item>,
     pub sources: Vec<SourceReport>,
@@ -171,7 +174,16 @@ impl WhatsNewOutput {
             + &noted(&w.gathered.notes);
         Self {
             since: names(w.since),
-            marked: w.marked,
+            marked: w
+                .marked
+                .into_iter()
+                .map(|(o, m)| (o.as_str().to_owned(), m))
+                .collect(),
+            first_look: w
+                .first_look
+                .into_iter()
+                .map(|o| o.as_str().to_owned())
+                .collect(),
             items: w.gathered.items,
             sources,
             notes: w.gathered.notes,

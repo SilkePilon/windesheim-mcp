@@ -75,6 +75,20 @@ pub fn merged(mut items: Vec<Item>) -> Vec<Item> {
     out
 }
 
+/// The id of the assignment a results-feed entry is about: the one assignment of the list with
+/// the same title (as words) in the same course (one course name, as words, within the other).
+pub fn feed_assignment(f: &wh_ans::FeedEntry, list: &[wh_ans::Assignment]) -> Option<u64> {
+    let (title, course) = (words(&f.assignment), words(&f.course));
+    let mut found = list.iter().filter(|a| {
+        let c = words(&a.course);
+        words(&a.title) == title && (c.contains(&course) || course.contains(&c))
+    });
+    match (found.next(), found.next()) {
+        (Some(a), None) => Some(a.id),
+        _ => None,
+    }
+}
+
 /// Brightspace calendar events that belong to a listed dropbox folder (the folder's own due-date
 /// event links to the folder): left out, the folder stays.
 pub fn without_folder_events(

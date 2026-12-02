@@ -240,7 +240,11 @@ async fn deadlines_whats_new_and_search_answer_from_every_source() {
     );
 
     let out = structured(&call(&client, "whats_new", json!({})).await);
-    assert_eq!(out["marked"], true);
+    assert_eq!(
+        out["marked"],
+        json!({ "ans": true, "brightspace": true, "mijn": true })
+    );
+    assert_eq!(out["first_look"], json!(["ans", "brightspace", "mijn"]));
     assert_eq!(out["since"]["mijn"], "2026-11-25T09:30");
     assert!(!out["items"].as_array().unwrap().is_empty());
 
@@ -282,7 +286,10 @@ async fn a_source_without_a_session_is_reported_not_fatal() {
     let dir = tempfile::tempdir().unwrap();
     let client = connect(manager(&server, dir.path(), false)).await;
     let out = structured(&call(&client, "whats_new", json!({ "since": "2026-11-01" })).await);
-    assert_eq!(out["marked"], false);
+    assert_eq!(
+        out["marked"],
+        json!({ "ans": false, "brightspace": false, "mijn": false })
+    );
     let mijn: Vec<&Value> = out["sources"]
         .as_array()
         .unwrap()

@@ -21,7 +21,9 @@ pub struct DeadlinesArgs {
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct WhatsNewArgs {
     /// Look back to this local date (`2026-11-01`) or time instead of the last look; the "last
-    /// seen" markers then stay where they are.
+    /// seen" markers then stay where they are, and Ans results of those days show even when
+    /// shown before. New assignments are still found by comparing with the list of the last
+    /// call without `since`.
     pub since: Option<String>,
 }
 
@@ -74,7 +76,10 @@ impl WhServer {
                        week back): Ans results, new Ans assignments, Brightspace announcements and \
                        new dropbox folders, official results, mijn.windesheim news, announcements \
                        and personal messages. Moves the student's \"last seen\" markers to now \
-                       unless `since` is given.",
+                       (`marked`, per source) unless `since` is given. Ans results carry a date \
+                       only; a result already shown is not shown again. New assignments and \
+                       folders compare with the list stored at the last call without `since`. \
+                       Use `since` to look back without moving the markers.",
         annotations(
             title = "What's new",
             // only a local marker changes, nothing on any site

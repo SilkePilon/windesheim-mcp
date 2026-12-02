@@ -26,7 +26,8 @@ use wh_session::SecretStore;
 use crate::item::{self, Item, Origin};
 use crate::merge;
 use crate::run::{Failure, Gathered, SourceRun, cached, read};
-use crate::seen::Seen;
+use crate::seen::{self, Seen};
+use crate::store;
 
 /// How long the assignment and folder lists are reused.
 pub const MEMO_SECS: i64 = 120;
@@ -80,8 +81,12 @@ pub struct Deadlines {
 pub struct WhatsNew {
     /// Per source, since when (local time) it was looked at.
     pub since: BTreeMap<Origin, String>,
-    /// The markers were moved to now (no `since` argument).
-    pub marked: bool,
+    /// Per source: its marker was moved to now and saved (no `since` argument, every read of the
+    /// source worked, the markers file was written).
+    pub marked: BTreeMap<Origin, bool>,
+    /// The sources looked at for the first time (one week back; new assignments are only
+    /// remembered, not listed).
+    pub first_look: BTreeSet<Origin>,
     pub gathered: Gathered,
 }
 
@@ -256,11 +261,18 @@ impl<S: SecretStore + 'static> Core<S> {
         })
     }
 
-    /// What is new since the last look per source (or since `since`, a local date or time, which
-    /// leaves the markers and the stored id lists alone): Ans results, new Ans assignments, Brightspace announcements and
-    /// new folders, official results, mijn news, announcements and messages. Newest first; new
-    /// assignments (no time of their own) last.
+    /// What is new since the last look per source (or since `since`, a local date or time):
+    /// Ans results, new Ans assignments, Brightspace announcements and new folders, official
+    /// results, mijn news, announcements and messages. Newest first; new assignments (no time of
+    /// their own) last.
+    ///
+    /// Without `since` the markers move to now for every source whose reads all worked, and the
+    /// lists of assignment, folder and shown result ids are stored. With `since` nothing is
+    /// stored; new assignments and folders are still those missing from the list stored at the
+    /// last look without `since` (`since` does not change that), and Ans results are those of
+    /// the days since `since` (the feed has dates only), shown or not.
     pub async fn whats_new(&self, since: Option<&str>) -> Result<WhatsNew, String> {
+        const ALL: [Origin; 3] = [Origin::Ans, Origin::Brightspace, Origin::Mijn];
         let now = self.now();
         let given = match since.map(str::trim).filter(|s| !s.is_empty()) {
             None => None,
@@ -269,41 +281,67 @@ impl<S: SecretStore + 'static> Core<S> {
                     .ok_or_else(|| format!("`since` {s:?} is not a date like 2026-11-01"))?,
             ),
         };
-        let mut seen = Seen::load(&self.state_dir);
-        let cutoff = |o: Origin| {
-            given
-                .or_else(|| seen.last(o))
-                .unwrap_or(now - FIRST_LOOK_SECS)
+        // one look at a time in this process, from loading the markers to saving them
+        let _markers = match given {
+            None => Some(seen::LOCK.lock().await),
+            Some(_) => None,
         };
-        let cut: BTreeMap<Origin, i64> = [Origin::Ans, Origin::Brightspace, Origin::Mijn]
+        let dir = self.state_dir.clone();
+        let (mut seen, reset) = store::blocking(move || match given {
+            None => Seen::open(&dir, now),
+            Some(_) => (Seen::load(&dir), None),
+        })
+        .await;
+        let mut notes: Vec<String> = reset.into_iter().collect();
+        let first_look: BTreeSet<Origin> = ALL
             .into_iter()
-            .map(|o| (o, cutoff(o)))
+            .filter(|o| given.is_none() && seen.last(*o).is_none())
+            .collect();
+        let cut: BTreeMap<Origin, i64> = ALL
+            .into_iter()
+            .map(|o| {
+                let at = given
+                    .or_else(|| seen.last(o))
+                    .unwrap_or(now - FIRST_LOOK_SECS);
+                (o, at)
+            })
             .collect();
         let local = |o: Origin| clock::amsterdam_local(cut[&o]);
         let mut runs = Vec::new();
         let mut items: Vec<Item> = Vec::new();
         let mut fresh_list: Vec<Item> = Vec::new();
-        let mut notes: Vec<String> = Vec::new();
 
         // Ans: the results feed (dates only) and new assignments
         let ans_day = local(Origin::Ans)[..10].to_owned();
-        if let Some(feed) = read(
+        let feed = read(
             &mut runs,
             Origin::Ans,
             "results",
             self.ans.results_feed(None),
             Failure::Ans,
         )
-        .await
-        {
-            items.extend(
-                feed.entries
-                    .iter()
-                    .filter(|f| f.day.as_deref().is_some_and(|d| d >= ans_day.as_str()))
-                    .map(item::ans_feed),
-            );
+        .await;
+        let assignments = self.ans_assignments(&mut runs).await;
+        if let Some(feed) = feed {
+            let recent: Vec<&wh_ans::FeedEntry> = feed
+                .entries
+                .iter()
+                .filter(|f| f.day.as_deref().is_some_and(|d| d >= ans_day.as_str()))
+                .collect();
+            for f in &recent {
+                if given.is_none() && seen.ans_results.contains(&f.result_id) {
+                    continue;
+                }
+                let assignment = assignments
+                    .as_deref()
+                    .and_then(|list| merge::feed_assignment(f, list));
+                items.push(item::ans_feed(f, assignment));
+            }
+            if given.is_none() {
+                seen.ans_results = recent.iter().map(|f| f.result_id).collect();
+            }
         }
-        if let Some(list) = self.ans_assignments(&mut runs).await {
+        if let Some(list) = &assignments {
             let ids: BTreeSet<u64> = list.iter().map(|a| a.id).collect();
             let new = Seen::new_ids(seen.ans_assignments.as_ref(), &ids);
             fresh_list.extend(
@@ -383,28 +421,36 @@ impl<S: SecretStore + 'static> Core<S> {
 
         items.sort_by(|a, b| b.at_unix.cmp(&a.at_unix).then(a.source.cmp(&b.source)));
         items.extend(fresh_list);
-        let marked = given.is_none();
-        if marked {
-            for o in [Origin::Ans, Origin::Brightspace, Origin::Mijn] {
+
+        // the markers move only for a source whose reads all worked
+        let mut marked: BTreeMap<Origin, bool> = ALL.into_iter().map(|o| (o, false)).collect();
+        if given.is_none() {
+            for o in ALL {
                 if runs
                     .iter()
                     .filter(|r| r.source == o)
                     .all(|r| r.failure.is_none())
                 {
                     seen.mark(o, now);
+                    marked.insert(o, true);
                 }
             }
-        }
-        // the markers are a convenience: a failed save only means the next look repeats items
-        if marked {
-            let _ = seen.save(&self.state_dir);
+            let dir = self.state_dir.clone();
+            if let Err(e) = store::blocking(move || seen.save(&dir)).await {
+                marked.values_mut().for_each(|m| *m = false);
+                notes.push(format!(
+                    "the \"last seen\" markers could not be saved ({e}); the next look shows \
+                     these items again"
+                ));
+            }
         }
         Ok(WhatsNew {
             since: cut
-                .keys()
-                .map(|o| (*o, clock::amsterdam_local(cut[o])))
+                .iter()
+                .map(|(o, at)| (*o, clock::amsterdam_local(*at)))
                 .collect(),
             marked,
+            first_look,
             gathered: Gathered { items, runs, notes },
         })
     }

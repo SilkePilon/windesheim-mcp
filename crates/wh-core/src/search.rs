@@ -8,7 +8,6 @@
 //! entries (if any) and is reported as a failed run.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::Path;
 
 use schemars::JsonSchema;
@@ -22,6 +21,7 @@ use wh_session::SecretStore;
 use crate::core::Core;
 use crate::item::Origin;
 use crate::run::{Failure, SourceRun, read};
+use crate::store;
 
 /// How long a source's part of the index is used before it is rebuilt.
 pub const INDEX_SECS: i64 = 30 * 60;
@@ -146,20 +146,10 @@ fn load(dir: &Path) -> Index {
         .unwrap_or_default()
 }
 
+/// Written to a temporary file of its own first, then renamed over the old one.
 fn save(dir: &Path, index: &Index) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp)?;
-    file.write_all(&serde_json::to_vec(index).map_err(std::io::Error::other)?)?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, dir.join(FILE))
+    let bytes = serde_json::to_vec(index).map_err(std::io::Error::other)?;
+    crate::store::write_private(dir, FILE, &bytes)
 }
 
 fn file_doc(f: &FileRef, course: &str, path: Vec<String>) -> Doc {
@@ -345,7 +335,8 @@ impl<S: SecretStore + 'static> Core<S> {
             _ => vec![Origin::Ans, Origin::Brightspace, Origin::Mijn],
         };
         let now = self.now();
-        let mut index = load(&self.state_dir);
+        let dir = self.state_dir.clone();
+        let mut index = store::blocking(move || load(&dir)).await;
         let mut runs = Vec::new();
         let mut changed = false;
         for &source in &sources {
@@ -367,7 +358,12 @@ impl<S: SecretStore + 'static> Core<S> {
         }
         if changed {
             // a failed save only means the next search rebuilds
-            let _ = save(&self.state_dir, &index);
+            let dir = self.state_dir.clone();
+            index = store::blocking(move || {
+                let _ = save(&dir, &index);
+                index
+            })
+            .await;
         }
         let mut hits: Vec<Hit> = index
             .docs

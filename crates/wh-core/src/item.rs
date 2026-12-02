@@ -78,9 +78,11 @@ pub struct Item {
     /// When it opens (Ans start, Brightspace availability), local time.
     pub starts_at: Option<String>,
     pub detail: Option<String>,
-    /// The item in its source: `ans:assignment/<id>` (→ `ans_result`),
-    /// `brightspace:folder/<course>/<id>` (→ `bs_assignments`), `brightspace:event/<id>`
-    /// (→ `bs_calendar`), `ans:result/<id>`, `brightspace:news/<course>/<id>`
+    /// The item in its source: `ans:assignment/<id>` (→ `ans_result`, which takes the whole
+    /// reference or the number; an Ans result whose assignment is known has this reference too),
+    /// `ans:result/<result id>` (an Ans result whose assignment was not found: look it up with
+    /// `ans_assignments`), `brightspace:folder/<course>/<id>` (→ `bs_assignments` with the course
+    /// id), `brightspace:event/<id>` (→ `bs_calendar`), `brightspace:news/<course>/<id>`
     /// (→ `bs_announcements`), `mijn:test/<id>` (→ `official_results`), `mijn:news/<id>`,
     /// `mijn:announcement/<id>`, `mijn:message/<id>` (→ `mijn_news`).
     pub reference: String,
@@ -177,17 +179,21 @@ pub fn bs_event(e: &wh_brightspace::Event) -> Item {
     item
 }
 
-/// A result in Ans' results feed (a date only).
-pub fn ans_feed(f: &wh_ans::FeedEntry) -> Item {
-    let mut item = Item::new(
-        Origin::Ans,
-        Kind::Result,
-        &f.assignment,
-        format!("ans:result/{}", f.result_id),
-    )
-    .at(f.day.as_deref());
+/// A result in Ans' results feed (a date only). With the id of its assignment (when the
+/// assignment list names it) the reference is `ans:assignment/<id>`, which `ans_result` takes;
+/// else `ans:result/<result id>`.
+pub fn ans_feed(f: &wh_ans::FeedEntry, assignment: Option<u64>) -> Item {
+    let reference = match assignment {
+        Some(id) => format!("ans:assignment/{id}"),
+        None => format!("ans:result/{}", f.result_id),
+    };
+    let mut item =
+        Item::new(Origin::Ans, Kind::Result, &f.assignment, reference).at(f.day.as_deref());
     item.course = Some(f.course.clone());
-    item.detail = Some(format!("result published {}", f.date));
+    item.detail = Some(format!(
+        "result {} published {} (date only)",
+        f.result_id, f.date
+    ));
     item
 }
 

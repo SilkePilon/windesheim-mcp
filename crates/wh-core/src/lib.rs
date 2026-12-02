@@ -10,6 +10,7 @@ pub mod merge;
 pub mod run;
 pub mod search;
 pub mod seen;
+pub mod store;
 
 pub use crate::core::{Core, Deadlines, WhatsNew};
 pub use item::{Item, Kind, Origin};
