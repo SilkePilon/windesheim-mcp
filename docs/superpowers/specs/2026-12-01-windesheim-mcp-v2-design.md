@@ -188,18 +188,50 @@ course, file names and sizes; Ans text quoted and escaped) in a form. Only when 
 (no form elicitation, or protocol 2026-07-28, which forbids server-to-client requests) does the server issue a
 code: 8 Crockford base32 characters (≈40 bits), bound to the exact action (assignment, canonical path, size,
 mtime, device and inode; or the ids of the files on Ans), single use (every attempt uses it up, and a wrong
-code withdraws the action's code), valid 10 minutes, shown only as a desktop notification. When no
-notification can be shown (headless, no notification daemon), the tool refuses: "use an MCP client that
-supports confirmation forms"; the code is never returned to the agent. Every other form failure (declined,
-unticked, timeout, unparsable answer, no content, transport error) counts as cancelled: nothing is sent and no
-code is issued.
+code withdraws the action's code), valid 10 minutes, shown only as a desktop notification. At most 3 codes
+are issued per exact action in 10 minutes (used or not); a fourth request is refused, so an agent cannot keep
+asking for codes. When no notification can be shown (headless, no notification daemon), the tool refuses: "use
+an MCP client that supports confirmation forms"; the code is never returned to the agent. Every other form
+failure (declined, unticked, timeout, unparsable answer, no content, transport error) counts as cancelled:
+nothing is sent and no code is issued. The server's default options show no code at all; `serve` sets the
+desktop notifier explicitly (tests never pop a real notification).
+
+*Threat model.* The code only proves the student's consent against an agent that cannot read the student's
+screen or desktop notifications: an agent with local shell access (it can read the notification daemon's
+history, take screenshots or call the server's own code paths) can obtain the code, and against such an agent
+the code is no guarantee. The real guarantee is the confirmation form (elicitation), which the MCP client shows
+to the student outside the agent's control. The code is a fallback for clients without forms.
+
+`ans_upload` never uploads a file from the server's own state dir (session, key file, downloads, page
+outlines) or config dir, also not through a symlink. A single-file assignment (`data-js-multiple="false"`)
+with a file already there says in the summary "this replaces <name>": Ans' page script does not read that
+attribute (Dropzone gets no `maxFiles`), so the summary also says to remove the old file in Ans if Ans keeps
+both.
 
 **Downloads (decision 2026-12-02, Silke).** `ans_download` may save into any absolute directory the call
 names (no confinement); the default stays `<state_dir>/downloads`. Mitigations: an existing file is never
 overwritten (hard link or `create_new` reservation, ` (1)` suffixes), the file name is Ans' name made safe
-(last path component, no control or reserved characters, no device names, length-capped), the content only
-comes from Ans (`/uploads/{id}/download` on Ans; links to other hosts are refused), and a failed or cancelled
-download leaves no partial file.
+(last path component, no control or reserved characters, no device names, length-capped), and a failed or
+cancelled download leaves no partial file. What is downloaded is decided by Ans: the tool only takes an upload
+id or an `/uploads/{id}` link on Ans (links to other hosts are refused), and asks Ans (with the session, under
+the session lock, without following the redirect) where that file is. Ans' redirect target must be https (a
+test server's own scheme in tests), carry no user info and not be a loopback, private, link-local or other
+internal address; host names are not resolved for this check. The file itself is then fetched outside the
+session lock by a client without cookies (redirects limited and checked the same way), so the file host never
+gets Ans' session and other tool calls go on meanwhile. A web page from Ans where the file should be is a
+changed site, not a saved file.
+
+**Transfers and the session lock.** Downloads and uploads hold the session lock only for their Ans requests.
+An upload reads the uploads page and its signed object store form under the lock (a read, retried after a
+silent re-login), posts the file to the object store outside the lock with a cookie-less client (the form's
+own signature authorises it; the form's action passes the same address check as a download target), then
+tells Ans (`POST /uploads`) and re-reads the page with `with_session_once`. A failure before Ans is told is a
+refusal (nothing registered, retrying is safe); a failure from that request on is "unconfirmed" with the stage
+(check `ans_result` before trying again). A submit runs once as a whole.
+
+**Results.** A question with points and no rubric levels is valid (no levels, no chosen level); "no selected
+level" is an error only when levels exist. A grading view that cannot be read does not fail `ans_result`: that
+question keeps the result page's points and says why in `detail_unavailable`.
 
 ## 6. Login and session
 
