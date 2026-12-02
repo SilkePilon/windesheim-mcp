@@ -514,6 +514,14 @@ pub enum FileProblem {
     Io(String),
 }
 
+/// A local file problem as the source's answer (nothing was sent).
+pub fn refused<E: crate::SiteError>(p: FileProblem) -> E {
+    match p {
+        FileProblem::Refused(m) => E::refused(m),
+        FileProblem::Io(m) => E::io(m),
+    }
+}
+
 /// The file `abs` as `meta` describes it (from `stat` on the path or `fstat` on an open file).
 fn describe(abs: PathBuf, meta: &std::fs::Metadata) -> Result<LocalFile, FileProblem> {
     if !meta.is_file() {

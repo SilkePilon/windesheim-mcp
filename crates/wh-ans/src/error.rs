@@ -50,6 +50,27 @@ pub enum AnsError {
     Io(String),
 }
 
+impl wh_http::SiteError for AnsError {
+    const SITE: &'static str = "Ans";
+    fn refused(message: String) -> Self {
+        Self::Refused(message)
+    }
+    fn io(message: String) -> Self {
+        Self::Io(message)
+    }
+    fn upstream(status: u16, url: String) -> Self {
+        Self::Upstream { status, url }
+    }
+    fn unconfirmed(message: String) -> Self {
+        Self::Unconfirmed(message)
+    }
+    /// Only an unconfirmed write: a refusal after the object store got the file still leaves
+    /// it unclear what Ans registered.
+    fn stands_after_write(&self) -> bool {
+        matches!(self, Self::Unconfirmed(_))
+    }
+}
+
 fn dump_note(dump: Option<&std::path::Path>) -> String {
     dump.map(|p| format!(" (page outline saved to {})", p.display()))
         .unwrap_or_default()

@@ -28,9 +28,9 @@ use std::time::Duration;
 
 use reqwest::header::HeaderValue;
 use tokio::io::AsyncReadExt;
-use wh_http::files::{self, FileProblem, LocalFile, progress_reader, send_idle};
-use wh_http::{Page, clock, safe_url};
-use wh_session::{SecretStore, SessionError, Site};
+use wh_http::files::{self, LocalFile, progress_reader, refused, send_idle};
+use wh_http::{Page, clock, safe_url, short_body};
+use wh_session::{SecretStore, SessionError, Site, after_write};
 
 use crate::client::{
     BsClient, LE, LP, Outcome, Step, bs_try, bs_url, enrolled, failed, folders, get_page, mine, one,
@@ -48,14 +48,6 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(3600);
 
 const AFTER_POST: &str = "the submission was sent, but it could not be confirmed; check \
 `bs_assignments` before submitting again";
-
-/// A local file problem as Brightspace's answer (nothing was sent).
-fn refused(p: FileProblem) -> BsError {
-    match p {
-        FileProblem::Refused(m) => BsError::Refused(m),
-        FileProblem::Io(m) => BsError::Io(m),
-    }
-}
 
 /// The extension of `name`, lower case, without the dot.
 fn extension(name: &str) -> Option<String> {
@@ -188,35 +180,6 @@ fn boundary() -> String {
     rand::fill(&mut b);
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
     format!("wh-{hex}")
-}
-
-/// One line of at most 200 characters from an error body.
-fn short_body(body: &str) -> String {
-    let one: String = body
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut out: String = one.chars().take(200).collect();
-    if one.chars().count() > 200 {
-        out.push('…');
-    }
-    out
-}
-
-/// From the POST on, nothing may be reported as "run it again": every failure is
-/// [`BsError::Unconfirmed`], except Brightspace's explicit refusal.
-fn after_post<T>(step: Step<T>) -> Step<T> {
-    let cause = match step {
-        Ok(Ok(v)) => return Ok(Ok(v)),
-        Ok(Err(e @ (BsError::Unconfirmed(_) | BsError::Refused(_)))) => return Ok(Err(e)),
-        Ok(Err(e)) => e.to_string(),
-        Err(SessionError::SignedOut) => "Brightspace ended the session".to_owned(),
-        Err(e) => e.to_string(),
-    };
-    Ok(Err(BsError::Unconfirmed(format!("{AFTER_POST}: {cause}"))))
 }
 
 /// Whether both lists name the same submissions (in any order).
@@ -482,7 +445,8 @@ impl<S: SecretStore + 'static> BsClient<S> {
                 })
             }
             .await;
-            after_post(rest)
+            // from the POST on nothing is "run it again", except Brightspace's explicit refusal
+            after_write(rest, AFTER_POST)
         })
         .await
     }
@@ -522,24 +486,27 @@ mod tests {
 
     #[test]
     fn errors_after_the_post_are_unconfirmed_unless_refused() {
-        let e = after_post::<()>(Err(SessionError::SignedOut))
+        let e = after_write::<(), BsError>(Err(SessionError::SignedOut), AFTER_POST)
             .unwrap()
             .unwrap_err();
         assert!(
             matches!(&e, BsError::Unconfirmed(m) if m.contains("ended the session")),
             "{e}"
         );
-        let e = after_post::<()>(Ok(Err(BsError::Upstream {
-            status: 500,
-            url: "u".into(),
-        })))
+        let e = after_write::<(), _>(
+            Ok(Err(BsError::Upstream {
+                status: 500,
+                url: "u".into(),
+            })),
+            AFTER_POST,
+        )
         .unwrap()
         .unwrap_err();
         assert!(
             matches!(&e, BsError::Unconfirmed(m) if m.contains("HTTP 500")),
             "{e}"
         );
-        let e = after_post::<()>(Ok(Err(BsError::Refused("no".into()))))
+        let e = after_write::<(), _>(Ok(Err(BsError::Refused("no".into()))), AFTER_POST)
             .unwrap()
             .unwrap_err();
         assert!(matches!(e, BsError::Refused(_)));

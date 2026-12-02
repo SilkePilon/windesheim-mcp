@@ -30,10 +30,10 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 use url::Url;
 use wh_http::files::{
-    self, FileProblem, LocalFile, TransferPolicy, progress_body, send_idle, transfer_client,
+    self, LocalFile, TransferPolicy, progress_body, refused, send_idle, transfer_client,
 };
-use wh_http::{HttpError, Page};
-use wh_session::{Renewal, SecretStore, SessionError, Site, most};
+use wh_http::{HttpError, Page, short_body};
+use wh_session::{Renewal, SecretStore, SessionError, Site, after_write, most};
 
 use crate::client::{AnsClient, Answer, Outcome, Step, ans_try, ans_url, checked, get};
 use crate::error::AnsError;
@@ -86,14 +86,6 @@ fn uuid_v4() -> String {
     )
 }
 
-/// A local file problem as Ans' answer (nothing was sent).
-fn refused(p: FileProblem) -> AnsError {
-    match p {
-        FileProblem::Refused(m) => AnsError::Refused(m),
-        FileProblem::Io(m) => AnsError::Io(m),
-    }
-}
-
 /// The file `path` leads to now (symlinks resolved).
 fn local_file(path: &Path) -> Result<LocalFile, AnsError> {
     files::local_file(path).map_err(refused)
@@ -128,37 +120,8 @@ async fn timed<T>(
     }
 }
 
-/// What is left of a short error body of the object store: one line, at most 200 characters.
-fn short_body(body: &str) -> String {
-    let one: String = body
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut out: String = one.chars().take(200).collect();
-    if one.chars().count() > 200 {
-        out.push('…');
-    }
-    out
-}
-
 const AFTER_STORE: &str = "the file is in the object store, but Ans may or may not have registered it; check `ans_result` before uploading again";
 const AFTER_SUBMIT: &str = "the submit request may have been sent, but it could not be confirmed; check `ans_result` before trying again";
-
-/// After the first write request of an action nothing may be reported as "run it again": every
-/// failure of a later step (also a sign-out) becomes [`AnsError::Unconfirmed`] naming `what`.
-fn after_write<T>(step: Step<T>, what: &str) -> Step<T> {
-    let cause = match step {
-        Ok(Ok(v)) => return Ok(Ok(v)),
-        Ok(Err(AnsError::Unconfirmed(m))) => return Ok(Err(AnsError::Unconfirmed(m))),
-        Ok(Err(e)) => e.to_string(),
-        Err(SessionError::SignedOut) => "Ans ended the session".to_owned(),
-        Err(e) => e.to_string(),
-    };
-    Ok(Err(AnsError::Unconfirmed(format!("{what}: {cause}"))))
-}
 
 /// The upload form's action must be a transfer target ([`TransferPolicy`] of Ans' origin):
 /// https (or the test server's scheme), no user info, no internal address.
