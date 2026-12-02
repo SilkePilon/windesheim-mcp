@@ -24,9 +24,7 @@ pub fn fixture(name: &str, base: &str) -> String {
 }
 
 pub fn json(body: String) -> ResponseTemplate {
-    ResponseTemplate::new(200)
-        .insert_header("content-type", "application/json; charset=UTF-8")
-        .set_body_string(body)
+    ResponseTemplate::new(200).set_body_raw(body.into_bytes(), "application/json; charset=UTF-8")
 }
 
 pub fn redirect(to: &str) -> ResponseTemplate {
@@ -35,9 +33,7 @@ pub fn redirect(to: &str) -> ResponseTemplate {
 
 /// What Brightspace answers a course without a grades tool (and a lost session).
 pub fn forbidden_text() -> ResponseTemplate {
-    ResponseTemplate::new(403)
-        .insert_header("content-type", "text/html; charset=utf-8")
-        .set_body_string("Forbidden")
+    ResponseTemplate::new(403).set_body_raw(b"Forbidden".to_vec(), "text/html; charset=utf-8")
 }
 
 /// 2 Dec 2026, 08:30 UTC (09:30 in the Netherlands).

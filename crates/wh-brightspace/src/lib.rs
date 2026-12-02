@@ -4,6 +4,7 @@
 //! turned into the tools' own shapes ([`model`]) by pure functions ([`parse`]).
 
 pub mod client;
+pub mod download;
 pub mod error;
 pub mod model;
 pub mod parse;
