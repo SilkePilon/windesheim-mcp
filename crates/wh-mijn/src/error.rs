@@ -27,6 +27,9 @@ pub enum MijnError {
     },
     #[error("mijn.windesheim answered HTTP {status} for {what}")]
     Upstream { status: u16, what: &'static str },
+    /// Nothing matches the call's argument (e.g. no such course).
+    #[error("{0}")]
+    NotFound(String),
     /// An argument of the call is not valid; nothing was asked of mijn.windesheim.
     #[error("{0}")]
     Invalid(String),

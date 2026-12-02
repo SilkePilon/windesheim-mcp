@@ -167,6 +167,26 @@ pub fn unix_from_local(text: &str) -> Option<i64> {
     Some(naive - offset)
 }
 
+/// The day number (days since 1970-01-01) of a local date `YYYY-MM-DD`; `None` for anything else.
+pub fn day_number(s: &str) -> Option<i64> {
+    if s.len() != 10 {
+        return None;
+    }
+    unix_from_local(s)?;
+    let (y, m, d) = (s.get(..4)?, s.get(5..7)?, s.get(8..)?);
+    Some(days_from_civil(
+        y.parse().ok()?,
+        m.parse().ok()?,
+        d.parse().ok()?,
+    ))
+}
+
+/// Unix time of local (Dutch) midnight at the start of day number `days`.
+pub fn local_midnight(days: i64) -> Option<i64> {
+    let (y, m, d) = civil(days);
+    unix_from_local(&format!("{y:04}-{m:02}-{d:02}"))
+}
+
 /// A UTC time from Brightspace as local Dutch time (`2026-10-30T17:00`).
 pub fn local_from_utc(text: &str) -> Option<String> {
     unix_from_utc(text).map(amsterdam_local)
@@ -175,6 +195,26 @@ pub fn local_from_utc(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn day_numbers_and_local_midnights() {
+        assert_eq!(day_number("1970-01-02"), Some(1));
+        assert_eq!(day_number("2026-12-02"), Some(days_from_civil(2026, 12, 2)));
+        assert_eq!(day_number("2026-12-2"), None);
+        assert_eq!(day_number("2026-13-01"), None);
+        // winter: midnight in Amsterdam is 23:00 UTC the day before
+        let d = day_number("2026-12-02").unwrap();
+        assert_eq!(
+            local_midnight(d).map(utc_text).as_deref(),
+            Some("2026-12-01T23:00:00.000Z")
+        );
+        // summer: 22:00 UTC
+        let d = day_number("2026-07-01").unwrap();
+        assert_eq!(
+            local_midnight(d).map(utc_text).as_deref(),
+            Some("2026-06-30T22:00:00.000Z")
+        );
+    }
 
     #[test]
     fn local_time_rolls_over_the_year() {

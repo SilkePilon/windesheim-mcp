@@ -477,7 +477,7 @@ impl<S: SecretStore + 'static> BsClient<S> {
         let day = |s: Option<&str>, name: &str| -> Result<Option<i64>, BsError> {
             match s.map(str::trim).filter(|s| !s.is_empty()) {
                 None => Ok(None),
-                Some(s) => day_number(s).map(Some).ok_or_else(|| {
+                Some(s) => clock::day_number(s).map(Some).ok_or_else(|| {
                     BsError::Invalid(format!("`{name}` {s:?} is not a date like 2026-12-02"))
                 }),
             }
@@ -485,7 +485,7 @@ impl<S: SecretStore + 'static> BsClient<S> {
         // whole local days; the range ends at the local midnight after the last day, so a day
         // of 23 or 25 hours (DST) is still read completely
         let first = match day(from, "from") {
-            Ok(d) => d.unwrap_or_else(|| day_number(&today[..10]).unwrap_or_default()),
+            Ok(d) => d.unwrap_or_else(|| clock::day_number(&today[..10]).unwrap_or_default()),
             Err(e) => return Ok(failed(e)),
         };
         let last = match day(to, "to") {
@@ -501,7 +501,10 @@ impl<S: SecretStore + 'static> BsClient<S> {
                 "at most {CALENDAR_MAX_DAYS} days per call"
             )));
         }
-        let (Some(start), Some(end)) = (local_midnight(first), local_midnight(last + 1)) else {
+        let (Some(start), Some(end)) = (
+            clock::local_midnight(first),
+            clock::local_midnight(last + 1),
+        ) else {
             return Ok(invalid("the date range is out of range".into()));
         };
         let (start, end) = (clock::utc_text(start), clock::utc_text(end));
@@ -530,26 +533,6 @@ impl<S: SecretStore + 'static> BsClient<S> {
         })
         .await
     }
-}
-
-/// The day number (days since 1970-01-01) of `YYYY-MM-DD`.
-fn day_number(s: &str) -> Option<i64> {
-    if s.len() != 10 {
-        return None;
-    }
-    clock::unix_from_local(s)?;
-    let (y, m, d) = (s.get(..4)?, s.get(5..7)?, s.get(8..)?);
-    Some(clock::days_from_civil(
-        y.parse().ok()?,
-        m.parse().ok()?,
-        d.parse().ok()?,
-    ))
-}
-
-/// Unix time of local midnight at the start of day number `days`.
-fn local_midnight(days: i64) -> Option<i64> {
-    let (y, m, d) = clock::civil(days);
-    clock::unix_from_local(&format!("{y:04}-{m:02}-{d:02}"))
 }
 
 /// An answer that is an invalid argument (nothing was asked of Brightspace).

@@ -7,10 +7,12 @@
 //! so results and progress come from the WOS queries (`studyProgressWOS`, `courseResults`,
 //! `testResults`, `latestTestResults`), which take the student's `windesheimId` (from `me`).
 
+pub mod client;
 pub mod error;
 pub mod graphql;
 pub mod model;
 pub mod parse;
 
+pub use client::{Answer, MijnClient, Outcome};
 pub use error::MijnError;
 pub use model::*;
