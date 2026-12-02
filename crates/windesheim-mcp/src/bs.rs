@@ -37,8 +37,19 @@ fn answered<T>(outcome: Outcome<T>) -> Result<(T, Option<String>), String> {
     }
 }
 
+/// Text from Brightspace, or `-`.
 fn or_dash(s: Option<&str>) -> String {
-    plain(s.unwrap_or("-")).replace('T', " ")
+    plain(s.unwrap_or("-"))
+}
+
+/// A local time (`2026-11-06T17:00`) as `2026-11-06 17:00`, or `-`: only the `T` after the
+/// date is replaced, so other text (a grade like `NVT`) is never changed.
+pub fn local_time(s: Option<&str>) -> String {
+    let mut text = or_dash(s);
+    if text.get(10..11) == Some("T") {
+        text.replace_range(10..11, " ");
+    }
+    text
 }
 
 pub fn render_courses(courses: &[Course]) -> String {
@@ -106,7 +117,7 @@ pub fn render_assignments(assignments: &[Assignment]) -> String {
             }
             let mut line = format!(
                 "  {phase:<8} {:<16} {:>8}  {}  [{state}]{flags}\n",
-                or_dash(a.due_at.as_deref()),
+                local_time(a.due_at.as_deref()),
                 a.id,
                 plain(&a.name)
             );
@@ -141,7 +152,7 @@ pub fn render_announcements(list: &[Announcement]) -> String {
         .map(|a| {
             format!(
                 "  {:<16}  {} ({})\n",
-                or_dash(a.published_at.as_deref()),
+                local_time(a.published_at.as_deref()),
                 plain(&a.title),
                 plain(&a.course)
             )
@@ -155,13 +166,13 @@ pub fn render_events(events: &[Event]) -> String {
         .map(|e| match &e.course {
             Some(c) => format!(
                 "  {:<16}  {} ({})\n",
-                or_dash(e.starts_at.as_deref()),
+                local_time(e.starts_at.as_deref()),
                 plain(&e.title),
                 plain(c)
             ),
             None => format!(
                 "  {:<16}  {}\n",
-                or_dash(e.starts_at.as_deref()),
+                local_time(e.starts_at.as_deref()),
                 plain(&e.title)
             ),
         })

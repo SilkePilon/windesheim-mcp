@@ -465,6 +465,36 @@ mod tests {
     }
 
     #[test]
+    fn only_dates_lose_their_t_and_grades_stay_as_they_are() {
+        use wh_brightspace::{CourseGrades, Grade};
+        let grade = |displayed: &str| Grade {
+            id: "1".into(),
+            name: "DP0.1 Toets".into(),
+            kind: "text".into(),
+            displayed: Some(displayed.into()),
+            points: None,
+            out_of: None,
+            comment: None,
+            released_at: None,
+            modified_at: None,
+        };
+        let out = bs::render_grades(&[CourseGrades {
+            course_id: 1,
+            course: "BC1".into(),
+            available: true,
+            grades: vec![grade("NVT"), grade("Tekort")],
+        }]);
+        assert_eq!(
+            out,
+            "  BC1\n    DP0.1 Toets: NVT\n    DP0.1 Toets: Tekort\n"
+        );
+        assert_eq!(bs::local_time(Some("2026-11-06T17:00")), "2026-11-06 17:00");
+        assert_eq!(bs::local_time(Some("NVT")), "NVT");
+        assert_eq!(bs::local_time(Some("2026-11-06TT")), "2026-11-06 T");
+        assert_eq!(bs::local_time(None), "-");
+    }
+
+    #[test]
     fn ans_text_cannot_steer_the_terminal() {
         use wh_ans::{AssignmentResult, Course, ResultState, Upload};
         let out = ans::render_courses(&[Course {

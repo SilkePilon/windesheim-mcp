@@ -82,7 +82,7 @@ pub fn render_assignments(assignments: &[AssignmentOut]) -> String {
             let Assignment {
                 id, title, ends_at, ..
             } = &a.assignment;
-            let end = plain(ends_at.as_deref().unwrap_or("-")).replace('T', " ");
+            let end = crate::bs::local_time(ends_at.as_deref());
             format!("  {phase:<8} {end:<16} {id:>8}  {}\n", plain(title))
         })
         .collect()
