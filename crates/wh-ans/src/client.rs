@@ -135,20 +135,23 @@ impl<S: SecretStore + 'static> AnsClient<S> {
         page: &Page,
         result: Result<T, ParseError>,
     ) -> Result<T, AnsError> {
-        result.map_err(|e| {
-            let dump = wh_session::debug::save_dump(
-                self.manager.state_dir(),
-                &PageDump::capture(page),
-                &e.to_string(),
-            )
-            .ok();
-            AnsError::SiteChanged {
-                page: e.page,
-                detail: e.missing,
-                url: safe_url(&page.url),
-                dump,
-            }
-        })
+        result.map_err(|e| self.site_changed(page, e))
+    }
+
+    /// [`AnsError::SiteChanged`] for `page`, with its outline saved in the debug dir.
+    pub(crate) fn site_changed(&self, page: &Page, e: ParseError) -> AnsError {
+        let dump = wh_session::debug::save_dump(
+            self.manager.state_dir(),
+            &PageDump::capture(page),
+            &e.to_string(),
+        )
+        .ok();
+        AnsError::SiteChanged {
+            page: e.page,
+            detail: e.missing,
+            url: safe_url(&page.url),
+            dump,
+        }
     }
 
     /// The student's courses of one school year (`year` = the year it starts; default: Ans'

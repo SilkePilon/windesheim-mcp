@@ -99,6 +99,23 @@ impl Http {
         &self.client
     }
 
+    /// A client on the same cookie jar that does not follow redirects (to see where a site
+    /// sends a request before anything is fetched from there).
+    pub fn without_redirects(&self) -> Result<reqwest::Client, HttpError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            ACCEPT_LANGUAGE,
+            HeaderValue::from_static("nl-NL,nl;q=0.9,en;q=0.8"),
+        );
+        Ok(reqwest::Client::builder()
+            .cookie_provider(self.cookies.clone())
+            .user_agent(USER_AGENT)
+            .default_headers(headers)
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?)
+    }
+
     pub async fn get(&self, url: &Url) -> Result<Page, HttpError> {
         Self::page(self.client.get(url.clone()).send().await?).await
     }

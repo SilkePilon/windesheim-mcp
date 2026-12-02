@@ -263,3 +263,152 @@ async fn a_download_that_gets_no_answer_ends_after_the_idle_timeout() {
     assert!(started.elapsed() < Duration::from_secs(4));
     assert_eq!(entries(target.path()), 0);
 }
+
+/// The requests that reached `at`.
+async fn requests_to(server: &MockServer, at: &str) -> Vec<wiremock::Request> {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.url.path() == at)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_file_host_gets_no_ans_cookie_or_csrf_header() {
+    let server = MockServer::start().await;
+    file(&server, None).await;
+    let state = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    client(&server, state.path())
+        .download(30000001, target.path())
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    // Ans itself gets the session cookie
+    let ans = requests_to(&server, "/uploads/30000001/download").await;
+    assert!(ans[0].headers.get("cookie").is_some());
+    // the object store (here on the same mock host) gets neither cookie nor CSRF token
+    let store = requests_to(
+        &server,
+        "/ans/178-716245-1947974/x/2026-12-01T08%3A14%3A18.123Z/werkstuk-voorbeeld.pdf",
+    )
+    .await;
+    assert_eq!(store.len(), 1);
+    assert!(
+        store[0].headers.get("cookie").is_none(),
+        "{:?}",
+        store[0].headers
+    );
+    assert!(store[0].headers.get("x-csrf-token").is_none());
+}
+
+#[tokio::test]
+async fn another_call_runs_while_a_download_streams() {
+    let addr = raw_server(Body::Stalled).await;
+    let server = MockServer::start().await;
+    ans_redirects_to_raw(&server, addr).await;
+    common::page(
+        &server,
+        "/universities/178/courses",
+        common::fixture("courses.html", &server.uri()),
+    )
+    .await;
+    let state = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let c = client(&server, state.path()).with_transfer_idle(Duration::from_secs(20));
+    let downloading = c.clone();
+    let dir = target.path().to_owned();
+    let task = tokio::spawn(async move { downloading.download(30000001, &dir).await });
+    // the download is streaming (its part file exists) ...
+    let started = Instant::now();
+    while entries(target.path()) == 0 {
+        assert!(started.elapsed() < Duration::from_secs(10), "no part file");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // ... and a read of Ans does not wait for it
+    let courses = tokio::time::timeout(Duration::from_secs(3), c.courses(None))
+        .await
+        .expect("courses() waited for the download's session lock")
+        .unwrap()
+        .result
+        .unwrap();
+    assert!(!courses.is_empty());
+    assert!(!task.is_finished());
+    task.abort();
+    let _ = task.await;
+    assert_eq!(entries(target.path()), 0);
+}
+
+#[tokio::test]
+async fn a_redirect_with_user_info_or_another_scheme_is_refused() {
+    for location in [
+        "http://user:secret@127.0.0.1:9/file.pdf".to_owned(),
+        "ftp://127.0.0.1/file.pdf".to_owned(),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/uploads/30000001/download"))
+            .respond_with(redirect(&location))
+            .mount(&server)
+            .await;
+        let state = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let answer = client(&server, state.path())
+            .download(30000001, target.path())
+            .await
+            .unwrap();
+        let err = answer.result.unwrap_err();
+        assert!(matches!(err, AnsError::Refused(_)), "{location}: {err}");
+        assert!(!err.to_string().contains("secret"), "{err}");
+        assert_eq!(entries(target.path()), 0);
+    }
+}
+
+#[tokio::test]
+async fn an_html_page_from_ans_is_site_changed_not_a_file() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/uploads/30000001/download"))
+        // `set_body_raw`: wiremock's `set_body_string` would make it text/plain
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            "<html><body>Er ging iets mis</body></html>",
+            "text/html; charset=utf-8",
+        ))
+        .mount(&server)
+        .await;
+    let state = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let err = client(&server, state.path())
+        .download(30000001, target.path())
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(matches!(err, AnsError::SiteChanged { .. }), "{err}");
+    assert_eq!(entries(target.path()), 0);
+}
+
+#[tokio::test]
+async fn a_download_after_ans_ended_the_session_relogs_in_silently() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/uploads/30000001/download"))
+        .respond_with(redirect("/users/sign_in"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    file(&server, None).await;
+    common::silent_relogin(&server).await;
+    let state = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let answer = client(&server, state.path())
+        .download(30000001, target.path())
+        .await
+        .unwrap();
+    assert_eq!(answer.renewal, wh_session::Renewal::SilentAnsRelogin);
+    assert_eq!(answer.result.unwrap().size_bytes, BODY.len() as u64);
+}

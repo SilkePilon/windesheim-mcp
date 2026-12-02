@@ -331,6 +331,107 @@ pub async fn save_body(
     })
 }
 
+/// Where a transfer outside the session (a download's file host, an upload's object store) may
+/// go: `https` only, no user info in the URL, and no loopback, private, link-local or other
+/// internal address. A site whose own origin is plain `http` or local (a test server) also allows
+/// that scheme and local addresses. Host names are not resolved here, so a public name that
+/// resolves to an internal address is not caught.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransferPolicy {
+    http: bool,
+    local: bool,
+}
+
+/// At most this many redirects on a transfer, each checked against the policy.
+const MAX_TRANSFER_REDIRECTS: usize = 5;
+
+impl TransferPolicy {
+    /// The policy for transfers of the site at `origin`.
+    pub fn for_origin(origin: &url::Url) -> Self {
+        Self {
+            http: origin.scheme() == "http",
+            local: origin.host().is_some_and(|h| is_local(&h)),
+        }
+    }
+
+    /// `Ok` when a transfer may reach `url`; else why not (the URL without user info or query).
+    pub fn check(&self, url: &url::Url) -> Result<(), String> {
+        let shown = crate::client::safe_url(url);
+        match url.scheme() {
+            "https" => {}
+            "http" if self.http => {}
+            other => return Err(format!("{shown} is not an https address ({other})")),
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(format!("{shown} carries user info"));
+        }
+        let Some(host) = url.host() else {
+            return Err(format!("{shown} has no host"));
+        };
+        if !self.local && is_local(&host) {
+            return Err(format!("{shown} is a local or internal address"));
+        }
+        Ok(())
+    }
+}
+
+/// `localhost`, and loopback, private, link-local, shared (100.64/10), unspecified, broadcast,
+/// multicast and unique-local addresses.
+fn is_local(host: &url::Host<&str>) -> bool {
+    use std::net::{IpAddr, Ipv4Addr};
+    let v4 = |ip: Ipv4Addr| {
+        let [a, b, ..] = ip.octets();
+        ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || ip.is_broadcast()
+            || ip.is_multicast()
+            || (a == 100 && (64..128).contains(&b))
+            || a == 0
+    };
+    let ip = match host {
+        url::Host::Domain(d) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            return d == "localhost" || d.ends_with(".localhost");
+        }
+        url::Host::Ipv4(ip) => IpAddr::V4(*ip),
+        url::Host::Ipv6(ip) => IpAddr::V6(*ip),
+    };
+    match ip {
+        IpAddr::V4(ip) => v4(ip),
+        IpAddr::V6(ip) => {
+            if let Some(mapped) = ip.to_ipv4_mapped() {
+                return v4(mapped);
+            }
+            let first = ip.segments()[0];
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// A client for transfers outside the session: no cookie store (no site cookie or token is ever
+/// sent), the browser User-Agent, and at most a few redirects, each checked against `policy`.
+pub fn transfer_client(policy: TransferPolicy) -> Result<reqwest::Client, HttpError> {
+    let redirects = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_TRANSFER_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        match policy.check(attempt.url()) {
+            Ok(()) => attempt.follow(),
+            Err(why) => attempt.error(why),
+        }
+    });
+    Ok(reqwest::Client::builder()
+        .user_agent(crate::client::USER_AGENT)
+        .redirect(redirects)
+        .build()?)
+}
+
 /// When a [`progress_body`] was last read, so a stalled upload can be told from a slow one.
 #[derive(Clone)]
 pub struct Progress {
@@ -562,5 +663,44 @@ mod tests {
         let target = dir.path().join("x.pdf");
         publish_without_links(&part, &target, |_, _| Err(std::io::Error::other("no"))).unwrap_err();
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn transfers_go_to_public_https_hosts_only() {
+        let prod = TransferPolicy::for_origin(&"https://ans.app/".parse().unwrap());
+        let ok = |u: &str| prod.check(&u.parse().unwrap());
+        assert_eq!(ok("https://x.objectstore.eu/ans/a.pdf"), Ok(()));
+        for bad in [
+            "http://x.objectstore.eu/a.pdf",
+            "ftp://x.objectstore.eu/a.pdf",
+            "https://user:secret@x.objectstore.eu/a.pdf",
+            "https://127.0.0.1/a",
+            "https://localhost/a",
+            "https://foo.localhost./a",
+            "https://10.1.2.3/a",
+            "https://172.16.0.1/a",
+            "https://192.168.1.1/a",
+            "https://169.254.169.254/latest/meta-data",
+            "https://100.64.0.1/a",
+            "https://0.0.0.0/a",
+            "https://[::1]/a",
+            "https://[fd00::1]/a",
+            "https://[fe80::1]/a",
+            "https://[::ffff:127.0.0.1]/a",
+        ] {
+            let e = ok(bad).unwrap_err();
+            assert!(!e.contains("secret"), "{bad}: {e}");
+        }
+        // a test server on loopback http allows its own kind of address, never user info
+        let test = TransferPolicy::for_origin(&"http://127.0.0.1:4000/".parse().unwrap());
+        assert_eq!(
+            test.check(&"http://127.0.0.1:5000/a".parse().unwrap()),
+            Ok(())
+        );
+        assert!(test.check(&"ftp://127.0.0.1/a".parse().unwrap()).is_err());
+        assert!(
+            test.check(&"http://u:p@127.0.0.1/a".parse().unwrap())
+                .is_err()
+        );
     }
 }
