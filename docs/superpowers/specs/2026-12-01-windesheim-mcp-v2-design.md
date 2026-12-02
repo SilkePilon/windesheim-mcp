@@ -54,9 +54,10 @@ Features used:
 | Cacheable results | Course lists, schedule, content trees cached briefly |
 | Prompts | `weekplanning`, `feedback_samenvatting` |
 
-Fallback when a client lacks elicitation or tasks: write tools first return a preview plus a one-time
-`confirm_token`; calling again with the token performs the action. `login` returns the 2FA number in its first
-result and a `login_wait` tool completes it.
+Fallback when a client lacks elicitation or tasks: write tools first return a preview; a one-time
+confirmation code appears only on the student's screen (desktop notification), never in the tool result, so
+the agent cannot confirm for the student. Calling again with that code as `confirm_token` performs the
+action. `login` returns the 2FA number in its first result and a `login_wait` tool completes it.
 
 Rust crates (latest stable on 2026-12-01): `tokio` 1.54, `reqwest` 0.13 (rustls) + `reqwest_cookie_store` 0.10 +
 `cookie_store` 0.22, `scraper` 0.29, `serde`, `schemars` 1.2, `keyring` 4.2, `chacha20poly1305` 0.11,
@@ -182,6 +183,24 @@ Read-only unless marked ✍️ (requires confirmation).
 
 Tool names and descriptions in English; source data passed through as-is (mostly Dutch).
 
+**Confirming writes (decision 2026-12-02, Silke).** `ans_upload`/`ans_submit` show a summary (assignment,
+course, file names and sizes; Ans text quoted and escaped) in a form. Only when the client cannot show forms
+(no form elicitation, or protocol 2026-07-28, which forbids server-to-client requests) does the server issue a
+code: 8 Crockford base32 characters (≈40 bits), bound to the exact action (assignment, canonical path, size,
+mtime, device and inode; or the ids of the files on Ans), single use (every attempt uses it up, and a wrong
+code withdraws the action's code), valid 10 minutes, shown only as a desktop notification. When no
+notification can be shown (headless, no notification daemon), the tool refuses: "use an MCP client that
+supports confirmation forms"; the code is never returned to the agent. Every other form failure (declined,
+unticked, timeout, unparsable answer, no content, transport error) counts as cancelled: nothing is sent and no
+code is issued.
+
+**Downloads (decision 2026-12-02, Silke).** `ans_download` may save into any absolute directory the call
+names (no confinement); the default stays `<state_dir>/downloads`. Mitigations: an existing file is never
+overwritten (hard link or `create_new` reservation, ` (1)` suffixes), the file name is Ans' name made safe
+(last path component, no control or reserved characters, no device names, length-capped), the content only
+comes from Ans (`/uploads/{id}/download` on Ans; links to other hosts are refused), and a failed or cancelled
+download leaves no partial file.
+
 ## 6. Login and session
 
 ### 6.1 Setup
@@ -275,6 +294,10 @@ Each phase gets its own implementation plan.
 6. Release pipeline, `.mcpb`, Registry, README; migrate the author's vault script to the CLI mirror.
 
 ## 10. Open points
+
+- Decided 2026-12-02 (Silke), see §5: downloads are not confined to a directory (never overwrite, safe names,
+  Ans-only content); write confirmation without a form uses a code on the student's screen only, and refuses
+  when no notification can be shown.
 
 - `bs_submit`: confirm the Valence dropbox submission endpoint works with session cookies (needs XSRF token?).
 - `sources` enum values for `schedule` and which personal-message query arguments are required (`userMessages`
