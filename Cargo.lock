@@ -3482,6 +3482,7 @@ dependencies = [
  "wh-auth",
  "wh-brightspace",
  "wh-mcp",
+ "wh-mijn",
  "wh-session",
 ]
 

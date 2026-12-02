@@ -3,8 +3,8 @@
 Rust rewrite of windesheim-mcp: a browser-free MCP server that gives AI agents access to your own Windesheim
 data on Ans, Brightspace and mijn.windesheim.nl.
 
-Status: phase 3 (login with every 2FA variant, session, CLI, MCP server with session, Ans and
-Brightspace tools). Not ready for use yet; the Python version is tagged `v1`.
+Status: phase 4 (login with every 2FA variant, session, CLI, MCP server with session, Ans,
+Brightspace and mijn.windesheim tools). Not ready for use yet; the Python version is tagged `v1`.
 
 Design: [docs/superpowers/specs/2026-12-01-windesheim-mcp-v2-design.md](docs/superpowers/specs/2026-12-01-windesheim-mcp-v2-design.md)
 
@@ -40,7 +40,8 @@ Tools: `login`, `login_wait`, `login_code`, `status`, `logout`; Ans: `ans_course
 `ans_submit` (the student confirms a summary in a form, or, without form support, reads a
 confirmation code from a desktop notification and gives it to the agent as `confirm_token`);
 Brightspace: `bs_courses`, `bs_content`, `bs_assignments`, `bs_grades`, `bs_announcements`,
-`bs_calendar`, `bs_download`, and the confirmed write `bs_submit` (a dropbox submission).
+`bs_calendar`, `bs_download`, and the confirmed write `bs_submit` (a dropbox submission);
+mijn.windesheim: `schedule`, `study_progress`, `official_results`, `mijn_news`.
 
 ### Ans from the command line
 
@@ -64,6 +65,13 @@ confirmation step).
 
 Files are named by the `download` reference the other commands print. Submitting is MCP-only.
 
+### mijn.windesheim from the command line
+
+    cargo run -p windesheim-mcp -- mijn schedule --from 2026-12-07 --to 2026-12-13
+    cargo run -p windesheim-mcp -- mijn progress
+    cargo run -p windesheim-mcp -- mijn results --course ICTBC1 --json
+    cargo run -p windesheim-mcp -- mijn news --kind message --since 2026-11-01
+
 ### Live tests
 
 Read-only, need a prior login:
@@ -71,6 +79,7 @@ Read-only, need a prior login:
     cargo test -p wh-session --features live --test live -- --nocapture
     cargo test -p wh-ans --features live --test live -- --nocapture
     cargo test -p wh-brightspace --features live --test live -- --nocapture
+    cargo test -p wh-mijn --features live --test live -- --nocapture
 
 No automated test ever sends a write request to Ans or Brightspace; uploads and submits are tested
 against a mock server only; they are verified on the student's first real use, always behind a

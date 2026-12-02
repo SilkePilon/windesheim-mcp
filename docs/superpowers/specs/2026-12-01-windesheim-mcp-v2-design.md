@@ -178,7 +178,7 @@ Read-only unless marked ✍️ (requires confirmation).
 | Brightspace | `bs_courses(all?)`, `bs_content(course, path?)`, `bs_download(item, dir?)` | `item`: the `download` reference the read tools give |
 | | `bs_assignments(course?)`, `bs_grades(course?)`, `bs_announcements(course?, since?)`, `bs_calendar(from?, to?)` | No read state in Valence, so `since` instead of `unread` |
 | | ✍️ `bs_submit(course, folder, path)` | `destructiveHint`: a student cannot withdraw a submission |
-| mijn | `study_progress`, `official_results`, `mijn_news` | `mijn_news` = news + announcements + personal messages |
+| mijn | `study_progress`, `official_results(course?)`, `mijn_news(kind?, since?)` | `mijn_news` = news + announcements + personal messages |
 | Prompts | `weekplanning`, `feedback_samenvatting` | |
 
 Tool names and descriptions in English; source data passed through as-is (mostly Dutch).
@@ -346,8 +346,12 @@ Each phase gets its own implementation plan.
   `POST …/news/{id}/dismiss` and `…/restore` (hide an item from the student's list), which is not
   "read"; a `bs_dismiss` tool can be added if Silke wants it. `bs_announcements` takes `since` instead
   of `unread`.
-- `sources` enum values for `schedule` and which personal-message query arguments are required (`userMessages`
-  needs `windesheimId`).
+- Decided in the phase 4 plan (read probe 2026-12-02, 25 GraphQL queries, no mutation): `schedule` is
+  asked with `sources: All` (enum `ActivitySourceEnumType`: `None`, `UserSettings`, `Educational`,
+  `Test`, `StudyCounselling`, `StudentJourney`, `Holiday`, `DomainWide`, `All`; without `sources` only
+  `USER_SETTINGS` lessons came back, `All` adds holidays). `profile`, `userMessages`, `courseResults`
+  and `testResults` answer `ARGUMENT_NULL` without `windesheimId` (from `me`); `courseResults` also needs
+  `isatCode` (from `studyProgressWOS`) and `testResults` also `courseId` (a course result's `id`).
 - Exact ADFS SSO lifetime: full login at 2026-12-01 21:52; re-check `windesheim-mcp status` after several hours
   and record when Ans/Brightspace drop from `active` to `renewable` (site session gone, ADFS SSO alive) and to `login required` (ADFS SSO gone).
 - Phase 1 live test (2026-12-01): ADFS login with number matching, Ans, Brightspace and mijn.windesheim all active
@@ -362,6 +366,15 @@ Each phase gets its own implementation plan.
   kept on purpose, 2026-07-28 clients use `login_code` (§6.3.1); one Entra 2FA round per login (§6.3). Open: an
   MRTR (`InputRequiredResult`) code prompt for 2026-07-28 clients once clients support it.
 
+- Phase 4 read probe (2026-12-02, mijn.windesheim GraphQL, queries only, one introspection): a wrong
+  token answers HTTP 401 with an empty body; without `X-App-Version` the answer is only
+  `extensions.whError` ("Je applicatie is verouderd"); GraphQL errors come with HTTP 200 and
+  `extensions.code` (`AUTHORIZATION`, `ARGUMENT_NULL`, `FIELDS_ON_CORRECT_TYPE`) plus Windesheim's own
+  `whError` text. The `schedule` union needs aliases for `lecturers` (`[String]!` on lessons and
+  tests, `[Lecturer!]!` elsewhere). Times end in `Z` and are read as UTC (lessons start 08:30 local
+  time); not compared with the website. `results(windesheimId)` (OOAPI result union) answered `[]`
+  and is not used; `latestTestResults`, `testResults` and `userMessages` were empty for this
+  student (synthetic fixtures from the schema). Fixtures: `crates/wh-mijn/tests/fixtures/`.
 - Phase 3 read probe (2026-12-02, 24 GET requests, no login, no write): the enrollments list has 3 org
   units: the organization (type 1), one course offering (type 3, "Basisconcepten ICT 1 (26/27)") and the
   class group (type 4). So `orgUnitTypeId=3` is right: the student has one course (the whole first

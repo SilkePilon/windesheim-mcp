@@ -1,6 +1,7 @@
 mod ans;
 mod bs;
 mod commands;
+mod mijn;
 mod terminal;
 
 use std::io::Write;
@@ -56,6 +57,50 @@ enum Command {
     Bs {
         #[command(subcommand)]
         command: BsCommand,
+    },
+    /// mijn.windesheim: timetable, study progress, official results and news (read only)
+    Mijn {
+        #[command(subcommand)]
+        command: MijnCommand,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+enum MijnCommand {
+    /// Your timetable (default: today and the next 6 days)
+    Schedule {
+        /// First day (2026-12-02)
+        #[arg(long)]
+        from: Option<String>,
+        /// Last day, inclusive
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// ECTS per study
+    Progress {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Official (Osiris) course and test results
+    Results {
+        /// Only courses whose code or name contains this
+        #[arg(long)]
+        course: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// News, announcements and personal messages, newest first
+    News {
+        /// news, announcement or message
+        #[arg(long, value_parser = mijn::parse_kind)]
+        kind: Option<wh_mijn::NewsKind>,
+        /// Only those published since this date (2026-11-01)
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -231,6 +276,12 @@ fn main() -> ExitCode {
                 } => bs::announcements(course, since, json).await,
                 BsCommand::Calendar { from, to, json } => bs::calendar(from, to, json).await,
                 BsCommand::Download { item, dir, json } => bs::download(item, dir, json).await,
+            },
+            Some(Command::Mijn { command }) => match command {
+                MijnCommand::Schedule { from, to, json } => mijn::schedule(from, to, json).await,
+                MijnCommand::Progress { json } => mijn::progress(json).await,
+                MijnCommand::Results { course, json } => mijn::results(course, json).await,
+                MijnCommand::News { kind, since, json } => mijn::news(kind, since, json).await,
             },
         }
     })
@@ -433,6 +484,62 @@ mod tests {
         );
         // no write command: submitting needs the MCP confirmation
         assert!(Cli::try_parse_from(["windesheim-mcp", "bs", "submit", "1"]).is_err());
+    }
+
+    #[test]
+    fn parses_the_mijn_subcommands() {
+        let cli =
+            Cli::try_parse_from(["windesheim-mcp", "mijn", "schedule", "--from", "2026-12-07"])
+                .unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Mijn {
+                command: MijnCommand::Schedule {
+                    from: Some("2026-12-07".into()),
+                    to: None,
+                    json: false
+                }
+            })
+        );
+        let cli =
+            Cli::try_parse_from(["windesheim-mcp", "mijn", "news", "--kind", "message"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Mijn {
+                command: MijnCommand::News {
+                    kind: Some(wh_mijn::NewsKind::Message),
+                    since: None,
+                    json: false
+                }
+            })
+        );
+        assert!(Cli::try_parse_from(["windesheim-mcp", "mijn", "news", "--kind", "mail"]).is_err());
+        assert!(Cli::try_parse_from(["windesheim-mcp", "mijn", "progress", "--json"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["windesheim-mcp", "mijn", "results", "--course", "BC1"]).is_ok()
+        );
+    }
+
+    #[test]
+    fn mijn_text_cannot_steer_the_terminal() {
+        use wh_mijn::{Activity, ActivityKind};
+        let out = mijn::render_activities(&[Activity {
+            id: "1".into(),
+            kind: ActivityKind::Lesson,
+            title: "BC1\u{1b}[2J 3.2a".into(),
+            course_code: None,
+            course: None,
+            starts_at: Some("2026-12-01T10:30".into()),
+            ends_at: Some("2026-12-01T12:30".into()),
+            location: Some("T4.03".into()),
+            teachers: vec!["AB Docent".into()],
+            groups: vec![],
+            note: None,
+        }]);
+        assert_eq!(
+            out,
+            "  2026-12-01 10:30-12:30  BC1 [2J 3.2a  [T4.03]  AB Docent\n"
+        );
     }
 
     #[test]
