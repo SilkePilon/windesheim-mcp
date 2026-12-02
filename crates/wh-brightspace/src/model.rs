@@ -92,7 +92,7 @@ pub struct LinkRef {
 pub enum Phase {
     /// Before the folder's start date.
     Upcoming,
-    /// Submissions possible (after the due date they are late, see `late`).
+    /// Submissions possible (after the due date they are late, see `past_due`).
     Open,
     /// After the folder's end date.
     Closed,
@@ -138,8 +138,12 @@ pub struct Assignment {
     /// After this (local time) the folder takes no submissions.
     pub available_until: Option<String>,
     pub phase: Phase,
-    /// The due date has passed.
-    pub late: bool,
+    /// The due date has passed (a folder flag, whatever the student did).
+    pub past_due: bool,
+    /// At least one submission came in after the due date.
+    pub submitted_late: bool,
+    /// Why `state` is `unknown`, when the student's own entry could not be read.
+    pub note: Option<String>,
     /// `file`, `text`, `on_paper`, `observed`, `file_or_text`.
     pub submission_type: String,
     /// A group folder: one submission for the whole group.
@@ -158,6 +162,8 @@ pub struct Assignment {
 pub struct SubmissionOut {
     pub id: u64,
     pub submitted_at: Option<String>,
+    /// Submitted after the folder's due date.
+    pub late: bool,
     pub comment: Option<String>,
     pub files: Vec<FileRef>,
 }

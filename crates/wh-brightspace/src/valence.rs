@@ -96,15 +96,12 @@ pub struct TocModule {
     pub module_id: u64,
     pub title: String,
     pub description: Option<RichText>,
-    #[serde(default)]
     pub is_hidden: bool,
     #[serde(default)]
     pub is_locked: bool,
     pub start_date_time: Option<String>,
     pub end_date_time: Option<String>,
-    #[serde(default)]
     pub modules: Vec<TocModule>,
-    #[serde(default)]
     pub topics: Vec<TocTopic>,
 }
 
@@ -116,7 +113,6 @@ pub struct TocTopic {
     /// `File`, `Link`, … (Brightspace's own names).
     pub type_identifier: String,
     pub url: Option<String>,
-    #[serde(default)]
     pub is_hidden: bool,
     #[serde(default)]
     pub is_locked: bool,
@@ -154,7 +150,6 @@ pub struct DropboxFolder {
     pub id: u64,
     pub name: String,
     pub custom_instructions: Option<RichText>,
-    #[serde(default)]
     pub attachments: Vec<FileBlock>,
     #[serde(default)]
     pub link_attachments: Vec<LinkBlock>,
@@ -162,7 +157,6 @@ pub struct DropboxFolder {
     pub availability: Option<Availability>,
     pub due_date: Option<String>,
     pub assessment: Option<Assessment>,
-    #[serde(default)]
     pub is_hidden: bool,
     /// 1 group, 2 individual.
     pub dropbox_type: u8,
@@ -199,7 +193,6 @@ pub struct EntityDropbox {
     /// 0 unsubmitted, 1 submitted, 2 draft, 3 published (feedback).
     pub status: u8,
     pub feedback: Option<Feedback>,
-    #[serde(default)]
     pub submissions: Vec<Submission>,
     pub completion_date: Option<String>,
 }
@@ -218,7 +211,6 @@ pub struct Submission {
     pub id: u64,
     pub submission_date: Option<String>,
     pub comment: Option<RichText>,
-    #[serde(default)]
     pub files: Vec<SubmissionFile>,
 }
 
@@ -241,7 +233,6 @@ pub struct Feedback {
     pub rubric_assessments: Vec<serde_json::Value>,
     #[serde(default)]
     pub is_graded: bool,
-    #[serde(default)]
     pub files: Vec<FileBlock>,
     #[serde(default)]
     pub links: Vec<LinkBlock>,
@@ -269,9 +260,7 @@ pub struct GradeValue {
 #[serde(rename_all = "PascalCase")]
 pub struct NewsItem {
     pub id: u64,
-    #[serde(default)]
     pub is_hidden: bool,
-    #[serde(default)]
     pub attachments: Vec<FileBlock>,
     pub title: String,
     pub body: Option<RichText>,

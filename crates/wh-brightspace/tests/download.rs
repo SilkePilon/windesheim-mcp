@@ -189,3 +189,162 @@ async fn missing_and_forbidden_files() {
         .unwrap_err();
     assert!(matches!(&e, BsError::Forbidden(_)), "{e}");
 }
+
+#[tokio::test]
+async fn a_redirect_on_brightspace_is_followed_with_the_cookies() {
+    let server = MockServer::start().await;
+    let real = format!("{LE}/{COURSE}/content/real/verslag.pdf");
+    Mock::given(method("GET"))
+        .and(path(topic_path()))
+        .respond_with(redirect(&real))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&real))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(b"%PDF".to_vec(), "application/pdf")
+                .insert_header(
+                    "content-disposition",
+                    r#"attachment; filename="verslag.pdf""#,
+                ),
+        )
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let d = client(&server, dir.path())
+        .download(topic(), dir.path())
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(d.file_name, "verslag.pdf");
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].headers.get("cookie").is_some());
+}
+
+#[tokio::test]
+async fn at_most_three_redirects_on_brightspace_are_followed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(topic_path()))
+        .respond_with(redirect(&format!("{}{}", server.uri(), topic_path())))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = client(&server, dir.path())
+        .download(topic(), dir.path())
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(
+        matches!(&e, BsError::SiteChanged { what: "download", detail, .. } if detail.contains("3 redirects")),
+        "{e}"
+    );
+    // the first request plus three followed redirects
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_redirect_to_the_login_page_renews_the_session() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(topic_path()))
+        .respond_with(redirect("/d2l/login?next=x"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(topic_path()))
+        .respond_with(html_file("<p>casus</p>"))
+        .mount(&server)
+        .await;
+    common::silent_relogin(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let answer = client(&server, dir.path())
+        .download(topic(), dir.path())
+        .await
+        .unwrap();
+    assert_eq!(answer.renewal, wh_session::Renewal::Silent);
+    assert_eq!(answer.result.unwrap().size_bytes, 12);
+}
+
+#[tokio::test]
+async fn a_web_page_on_another_host_is_a_changed_site() {
+    let server = MockServer::start().await;
+    let host = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(topic_path()))
+        .respond_with(redirect(&format!("{}/page", host.uri())))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/page"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(b"<html>login</html>".to_vec(), "text/html"),
+        )
+        .mount(&host)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let e = client(&server, dir.path())
+        .download(topic(), &out)
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(
+        matches!(
+            &e,
+            BsError::SiteChanged {
+                what: "download",
+                ..
+            }
+        ),
+        "{e}"
+    );
+    assert!(files_in(&out).is_empty());
+}
+
+#[tokio::test]
+async fn a_body_that_breaks_off_leaves_no_file() {
+    use tokio::io::AsyncWriteExt;
+    let server = MockServer::start().await;
+    // a file host that promises 100 bytes, sends 10 and closes the connection
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+        let _ = sock
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 100\r\n\r\n0123456789",
+            )
+            .await;
+        let _ = sock.shutdown().await;
+    });
+    Mock::given(method("GET"))
+        .and(path(topic_path()))
+        .respond_with(redirect(&format!(
+            "http://127.0.0.1:{port}/blob/verslag.pdf"
+        )))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let e = client(&server, dir.path())
+        .download(topic(), &out)
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(
+        matches!(&e, BsError::Io(m) if m.contains("broke off")),
+        "{e}"
+    );
+    assert!(files_in(&out).is_empty(), "{:?}", files_in(&out));
+}

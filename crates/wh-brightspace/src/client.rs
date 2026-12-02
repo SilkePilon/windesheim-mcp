@@ -16,7 +16,9 @@ use wh_http::{Page, clock, safe_url};
 use wh_session::{SecretStore, SessionError, SessionManager, Site, Source};
 
 use crate::error::{BsError, ParseError};
-use crate::model::{Announcement, Assignment, Course, CourseContent, CourseGrades, Event};
+use crate::model::{
+    Announcement, Assignment, Course, CourseContent, CourseGrades, Event, SubmissionState,
+};
 use crate::parse::{self, COURSE_OFFERING};
 use crate::valence::{
     CalendarEvent, DropboxFolder, EntityDropbox, GradeValue, MyOrgUnitInfo, NewsItem,
@@ -102,8 +104,15 @@ pub(crate) async fn forbidden<T>(site: &Site, page: Page) -> Step<T> {
         && parse::json::<WhoAmI>("whoami", &me.body).is_ok();
     if works {
         Ok(Err(what()))
-    } else {
+    } else if matches!(me.status, 401 | 403) || site.signed_out(&me) || me.status < 300 {
+        // the session is gone (or `whoami` answered something else than the user)
         Err(SessionError::SignedOut)
+    } else {
+        // 5xx, 429, 404…: Brightspace is in trouble, which says nothing about the session
+        Ok(Err(BsError::Upstream {
+            status: me.status,
+            url: safe_url(&me.url),
+        }))
     }
 }
 
@@ -201,21 +210,25 @@ pub fn pick(courses: Vec<Course>, course: Option<&str>) -> Result<Vec<Course>, B
             .filter(|c| c.active && c.can_access)
             .collect());
     };
-    let found: Vec<Course> = match wanted.parse::<u64>() {
+    // an all-digit argument is an id when one matches, else part of a name or code ("2026")
+    let by_id: Vec<Course> = match wanted.parse::<u64>() {
         Ok(id) => courses.iter().filter(|c| c.id == id).cloned().collect(),
-        Err(_) => {
-            let w = wanted.to_lowercase();
-            courses
-                .iter()
-                .filter(|c| {
-                    c.name.to_lowercase().contains(&w)
-                        || c.code
-                            .as_deref()
-                            .is_some_and(|k| k.to_lowercase().contains(&w))
-                })
-                .cloned()
-                .collect()
-        }
+        Err(_) => Vec::new(),
+    };
+    let found: Vec<Course> = if by_id.is_empty() {
+        let w = wanted.to_lowercase();
+        courses
+            .iter()
+            .filter(|c| {
+                c.name.to_lowercase().contains(&w)
+                    || c.code
+                        .as_deref()
+                        .is_some_and(|k| k.to_lowercase().contains(&w))
+            })
+            .cloned()
+            .collect()
+    } else {
+        by_id
     };
     if found.is_empty() {
         return Err(BsError::NotFound(format!(
@@ -304,10 +317,7 @@ impl<S: SecretStore + 'static> BsClient<S> {
             Ok(Ok(if all {
                 courses
             } else {
-                courses
-                    .into_iter()
-                    .filter(|c| c.active && c.can_access)
-                    .collect()
+                bs_try!(pick(courses, None))
             }))
         })
         .await
@@ -360,15 +370,21 @@ impl<S: SecretStore + 'static> BsClient<S> {
             let mut out = Vec::new();
             for c in courses {
                 for folder in bs_try!(folders(&site, c.id).await?) {
-                    let entry = bs_try!(mine(&site, c.id, folder.id).await?);
-                    out.push(parse::assignment(
-                        c.id,
-                        &c.name,
-                        folder,
-                        entry,
-                        now,
-                        &site.origin(),
-                    ));
+                    let (entry, note) = match mine(&site, c.id, folder.id).await? {
+                        Ok(entry) => (entry, None),
+                        Err(e @ (BsError::Forbidden(_) | BsError::NotFound(_))) => (
+                            Vec::new(),
+                            Some(format!("own submissions not readable: {e}")),
+                        ),
+                        Err(e) => return Ok(Err(e)),
+                    };
+                    let mut a =
+                        parse::assignment(c.id, &c.name, folder, entry, now, &site.origin());
+                    if note.is_some() {
+                        a.state = SubmissionState::Unknown;
+                        a.note = note;
+                    }
+                    out.push(a);
                 }
             }
             Ok(Ok(out))
@@ -452,32 +468,33 @@ impl<S: SecretStore + 'static> BsClient<S> {
         let day = |s: Option<&str>, name: &str| -> Result<Option<i64>, BsError> {
             match s.map(str::trim).filter(|s| !s.is_empty()) {
                 None => Ok(None),
-                Some(s) if s.len() == 10 => clock::unix_from_local(s).map(Some).ok_or_else(|| {
+                Some(s) => day_number(s).map(Some).ok_or_else(|| {
                     BsError::Invalid(format!("`{name}` {s:?} is not a date like 2026-12-02"))
                 }),
-                Some(s) => Err(BsError::Invalid(format!(
-                    "`{name}` {s:?} is not a date like 2026-12-02"
-                ))),
             }
         };
-        let start = match day(from, "from") {
-            Ok(Some(t)) => t,
-            Ok(None) => clock::unix_from_local(&today[..10]).unwrap_or_else(|| self.now()),
+        // whole local days; the range ends at the local midnight after the last day, so a day
+        // of 23 or 25 hours (DST) is still read completely
+        let first = match day(from, "from") {
+            Ok(d) => d.unwrap_or_else(|| day_number(&today[..10]).unwrap_or_default()),
             Err(e) => return Ok(failed(e)),
         };
-        let end = match day(to, "to") {
-            Ok(Some(t)) => t + 86_400,
-            Ok(None) => start + CALENDAR_DAYS * 86_400,
+        let last = match day(to, "to") {
+            Ok(Some(d)) => d,
+            Ok(None) => first + CALENDAR_DAYS - 1,
             Err(e) => return Ok(failed(e)),
         };
-        if end <= start {
+        if last < first {
             return Ok(invalid("`to` is before `from`".into()));
         }
-        if end - start > CALENDAR_MAX_DAYS * 86_400 {
+        if last - first + 1 > CALENDAR_MAX_DAYS {
             return Ok(invalid(format!(
                 "at most {CALENDAR_MAX_DAYS} days per call"
             )));
         }
+        let (Some(start), Some(end)) = (local_midnight(first), local_midnight(last + 1)) else {
+            return Ok(invalid("the date range is out of range".into()));
+        };
         let (start, end) = (clock::utc_text(start), clock::utc_text(end));
         let (start, end) = (&start, &end);
         self.read(move |site| async move {
@@ -504,6 +521,26 @@ impl<S: SecretStore + 'static> BsClient<S> {
         })
         .await
     }
+}
+
+/// The day number (days since 1970-01-01) of `YYYY-MM-DD`.
+fn day_number(s: &str) -> Option<i64> {
+    if s.len() != 10 {
+        return None;
+    }
+    clock::unix_from_local(s)?;
+    let (y, m, d) = (s.get(..4)?, s.get(5..7)?, s.get(8..)?);
+    Some(clock::days_from_civil(
+        y.parse().ok()?,
+        m.parse().ok()?,
+        d.parse().ok()?,
+    ))
+}
+
+/// Unix time of local midnight at the start of day number `days`.
+fn local_midnight(days: i64) -> Option<i64> {
+    let (y, m, d) = clock::civil(days);
+    clock::unix_from_local(&format!("{y:04}-{m:02}-{d:02}"))
 }
 
 /// An answer that is an invalid argument (nothing was asked of Brightspace).

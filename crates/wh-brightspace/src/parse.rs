@@ -296,15 +296,26 @@ pub fn assignment(
     };
     let out_of = folder.assessment.as_ref().and_then(|a| a.score_denominator);
     let fid = folder.id;
+    let due = folder.due_date.as_deref().and_then(clock::unix_from_utc);
+    let is_late = |s: &crate::valence::Submission| match (
+        due,
+        s.submission_date.as_deref().and_then(clock::unix_from_utc),
+    ) {
+        (Some(d), Some(t)) => t > d,
+        _ => false,
+    };
+    let mut submitted_late = false;
     let (submissions, feedback) = match entry {
         None => (Vec::new(), None),
         Some(e) => {
+            submitted_late = e.submissions.iter().any(is_late);
             let submissions = e
                 .submissions
                 .iter()
                 .map(|s| SubmissionOut {
                     id: s.id,
                     submitted_at: local(s.submission_date.as_deref()),
+                    late: is_late(s),
                     comment: text(s.comment.as_ref()),
                     files: s
                         .files
@@ -345,13 +356,14 @@ pub fn assignment(
             (submissions, feedback)
         }
     };
-    let due = folder.due_date.as_deref().and_then(clock::unix_from_utc);
     Assignment {
         id: fid,
         course_id,
         course: course.to_owned(),
         phase: phase(&folder, now),
-        late: due.is_some_and(|d| now > d),
+        past_due: due.is_some_and(|d| now > d),
+        submitted_late,
+        note: None,
         name: folder.name,
         instructions: text(folder.custom_instructions.as_ref()),
         due_at: local(folder.due_date.as_deref()),

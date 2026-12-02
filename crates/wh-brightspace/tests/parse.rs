@@ -128,7 +128,8 @@ fn folders_with_their_rule_attachments_and_dates() {
     let a = parse::assignment(202642, "BC1", with_file, mine, now(), &origin());
     assert_eq!(a.state, SubmissionState::NotSubmitted);
     assert_eq!(a.phase, Phase::Open);
-    assert!(!a.late);
+    assert!(!a.past_due);
+    assert!(!a.submitted_late);
     assert_eq!(a.rule, Some(SubmissionRule::KeepAll));
     assert_eq!(a.submission_type, "file");
     assert!(!a.group);
@@ -150,7 +151,8 @@ fn a_submission_and_published_feedback() {
         parse::json("submissions", &fixture("mysubmissions_feedback.json")).unwrap();
     let a = parse::assignment(202642, "BC1", folder, mine, now(), &origin());
     assert_eq!(a.due_at.as_deref(), Some("2026-10-30T17:00"));
-    assert!(a.late);
+    assert!(a.past_due);
+    assert!(!a.submitted_late, "submitted 15:00, due 17:00");
     assert_eq!(a.state, SubmissionState::Feedback);
     assert_eq!(a.submissions.len(), 1);
     let s = &a.submissions[0];
@@ -282,4 +284,63 @@ fn download_references_round_trip() {
             "{bad}: {e}"
         );
     }
+}
+
+/// A renamed key must be a parse error, not an empty list or a visible item.
+#[test]
+fn a_renamed_key_the_crate_relies_on_is_a_parse_error() {
+    let folders = fixture("dropbox_folders.json");
+    for (key, doc) in [
+        (
+            "Attachments",
+            folders.replace(r#""Attachments""#, r#""Bijlagen""#),
+        ),
+        (
+            "IsHidden",
+            folders.replace(r#""IsHidden""#, r#""Verborgen""#),
+        ),
+    ] {
+        let e = parse::json::<Vec<DropboxFolder>>("dropbox folders", &doc).unwrap_err();
+        assert!(e.detail.contains(key), "{key}: {e}");
+    }
+    let toc = fixture("toc.json");
+    for (key, doc) in [
+        ("Modules", toc.replace(r#""Modules""#, r#""Onderdelen""#)),
+        ("Topics", toc.replace(r#""Topics""#, r#""Onderwerpen""#)),
+        ("IsHidden", toc.replace(r#""IsHidden""#, r#""Verborgen""#)),
+    ] {
+        let e = parse::json::<Toc>("content", &doc).unwrap_err();
+        assert!(e.detail.contains(key), "{key}: {e}");
+    }
+    let mine = fixture("mysubmissions_feedback.json");
+    let doc = mine.replace(r#""Submissions""#, r#""Ingeleverd""#);
+    let e = parse::json::<Vec<EntityDropbox>>("submissions", &doc).unwrap_err();
+    assert!(e.detail.contains("Submissions"), "{e}");
+    // `Files` of the submission and of the feedback
+    let one = r#"[{"Entity":{"EntityId":1,"EntityType":"User"},"Status":1,"Feedback":null,"CompletionDate":null,
+        "Submissions":[{"Id":1,"SubmissionDate":null,"Comment":null}]}]"#;
+    let e = parse::json::<Vec<EntityDropbox>>("submissions", one).unwrap_err();
+    assert!(e.detail.contains("Files"), "{e}");
+    let fb = r#"[{"Entity":{"EntityId":1,"EntityType":"User"},"Status":3,"CompletionDate":null,"Submissions":[],
+        "Feedback":{"Score":null,"Feedback":null,"RubricAssessments":[],"IsGraded":true,"Links":[],"GradedSymbol":null}}]"#;
+    let e = parse::json::<Vec<EntityDropbox>>("submissions", fb).unwrap_err();
+    assert!(e.detail.contains("Files"), "{e}");
+    let news = fixture("news.json").replace(r#""IsHidden""#, r#""Verborgen""#);
+    let e = parse::json::<Vec<NewsItem>>("news", &news).unwrap_err();
+    assert!(e.detail.contains("IsHidden"), "{e}");
+}
+
+#[test]
+fn late_is_per_submission_against_the_due_date() {
+    let folders: Vec<DropboxFolder> =
+        parse::json("dropbox folders", &fixture("dropbox_folders.json")).unwrap();
+    let folder = folders.iter().find(|f| f.id == 179672).unwrap().clone();
+    // due 2026-10-30T16:00Z; the fixture's submission is at 14:00Z
+    let doc = fixture("mysubmissions_feedback.json")
+        .replace("2026-10-30T14:00:00.000Z", "2026-10-30T16:30:00.000Z");
+    let mine: Vec<EntityDropbox> = parse::json("submissions", &doc).unwrap();
+    let a = parse::assignment(202642, "BC1", folder, mine, now(), &origin());
+    assert!(a.past_due);
+    assert!(a.submitted_late);
+    assert!(a.submissions[0].late);
 }

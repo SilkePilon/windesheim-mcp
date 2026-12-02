@@ -142,7 +142,8 @@ async fn assignments_with_submissions_and_feedback() {
     assert_eq!(fb.course, "Basisconcepten ICT 1 (26/27)");
     assert_eq!(fb.state, SubmissionState::Feedback);
     assert_eq!(fb.phase, Phase::Open);
-    assert!(fb.late);
+    assert!(fb.past_due);
+    assert!(!fb.submitted_late);
     assert_eq!(
         all.iter()
             .filter(|a| a.state == SubmissionState::NotSubmitted)
@@ -371,4 +372,125 @@ async fn the_calendar_follows_next_pages_on_brightspace_only() {
         "{e}"
     );
     assert_eq!(hits(&server, &at).await, 2);
+}
+
+#[tokio::test]
+async fn the_last_calendar_day_ends_at_local_midnight_also_on_a_25_hour_day() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    let at = format!("{LE}/calendar/events/myEvents/");
+    // 2026-10-25: the clocks go back, the day has 25 hours (CEST 00:00 = 22:00Z, CET 26th 00:00 = 23:00Z)
+    Mock::given(method("GET"))
+        .and(path(&at))
+        .and(query_param("startDateTime", "2026-10-24T22:00:00.000Z"))
+        .and(query_param("endDateTime", "2026-10-25T23:00:00.000Z"))
+        .respond_with(json(fixture("calendar.json", &server.uri())))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = client(&server, dir.path())
+        .calendar(Some("2026-10-25"), Some("2026-10-25"))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(out.len(), 2);
+}
+
+#[tokio::test]
+async fn the_default_calendar_range_is_28_local_days() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    let at = format!("{LE}/calendar/events/myEvents/");
+    answer(&server, &at, "calendar.json").await;
+    let dir = tempfile::tempdir().unwrap();
+    client(&server, dir.path())
+        .calendar(None, None)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let r = requests.iter().find(|r| r.url.path() == at).unwrap();
+    // today = 2026-12-02 (CET) .. 2026-12-29 inclusive
+    let q: std::collections::HashMap<_, _> = r.url.query_pairs().into_owned().collect();
+    assert_eq!(q["startDateTime"], "2026-12-01T23:00:00.000Z");
+    assert_eq!(q["endDateTime"], "2026-12-29T23:00:00.000Z");
+}
+
+#[tokio::test]
+async fn a_whoami_that_fails_with_a_server_error_is_not_a_lost_session() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("{LP}/users/whoami")))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{LP}/enrollments/myenrollments/")))
+        .respond_with(forbidden_text())
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = client(&server, dir.path())
+        .courses(false)
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(matches!(&e, BsError::Upstream { status: 503, .. }), "{e}");
+    assert_eq!(hits(&server, "/d2l/login").await, 0);
+}
+
+#[tokio::test]
+async fn one_unreadable_folder_does_not_fail_the_others() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    let folders = format!("{LE}/{COURSE}/dropbox/folders");
+    answer(&server, &format!("{folders}/"), "dropbox_folders.json").await;
+    for (id, name) in [
+        (179670, "mysubmissions_submitted.json"),
+        (179672, "mysubmissions_feedback.json"),
+        (179673, "mysubmissions_empty.json"),
+    ] {
+        answer(
+            &server,
+            &format!("{folders}/{id}/submissions/mysubmissions/"),
+            name,
+        )
+        .await;
+    }
+    Mock::given(method("GET"))
+        .and(path(format!("{folders}/179674/submissions/mysubmissions/")))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let all = client(&server, dir.path())
+        .assignments(None)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(all.len(), 4);
+    let bad = all.iter().find(|a| a.id == 179674).unwrap();
+    assert_eq!(bad.state, SubmissionState::Unknown);
+    assert!(bad.note.as_deref().unwrap().contains("not readable"));
+    assert_eq!(all.iter().filter(|a| a.note.is_none()).count(), 3);
+}
+
+#[tokio::test]
+async fn an_all_digit_argument_that_is_no_id_matches_names_and_codes() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    answer(&server, &format!("{LE}/{COURSE}/content/toc"), "toc.json").await;
+    let dir = tempfile::tempdir().unwrap();
+    // "26" is part of "(26/27)", not a course id
+    let c = client(&server, dir.path())
+        .content("26", None)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(c.course_id, COURSE);
 }

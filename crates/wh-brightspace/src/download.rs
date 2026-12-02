@@ -113,6 +113,13 @@ impl<S: SecretStore + 'static> BsClient<S> {
                 url: safe_url(resp.url()),
             }));
         }
+        if is_page(&resp) {
+            return answer(Err(BsError::SiteChanged {
+                what: "download",
+                detail: "the file host answered with a web page instead of the file".into(),
+                url: safe_url(resp.url()),
+            }));
+        }
         let content_type = header(&resp, "content-type");
         let name = response_name(&resp)
             .filter(|n| n != "file")
