@@ -1,5 +1,6 @@
 //! The rmcp server and its session tools.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,13 +11,14 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ServerHandler, ServiceExt, elicit_safe, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
+use wh_ans::AnsClient;
 use wh_auth::AdfsOptions;
 use wh_session::{SessionError, SourceState};
 
-use crate::Manager;
 use crate::errors::session_error_text;
 use crate::job::{LoginJob, Progress};
 use crate::output::{LoginOutput, LogoutOutput, StatusOutput};
+use crate::{DynStore, Manager};
 
 pub const INSTRUCTIONS: &str = "Windesheim (Ans, Brightspace, mijn.windesheim.nl) for the student \
 who set up this server. Sessions renew without 2FA whenever possible. When a tool says a login is \
@@ -26,7 +28,14 @@ give a verification code. Then call `login_wait` until `state` is `done` or `fai
 waits up to 45 seconds). When `state` is `code_required`, ask the student for the code and call \
 `login_code`; a client that supports forms shows the student a code form right away. The number \
 also appears as a desktop notification. Never ask for the Windesheim password: `windesheim-mcp \
-setup` stores it.";
+setup` stores it.
+
+Ans (ans.app, assignments and results): `ans_courses` lists the student's courses, \
+`ans_assignments` their assignments with dates and phase (upcoming/open/closed), `ans_result` one \
+assignment's state, uploaded files, points per criterion, chosen rubric level, all level \
+descriptions and teacher comments, and `ans_download` saves a file (by `upload_id`). Ans allows one \
+session per student: when a result has a `notice`, tell the student that their Ans session in the \
+browser ended.";
 
 pub const NO_ACCOUNT: &str =
     "no Windesheim account is configured; the student runs `windesheim-mcp setup` in a terminal";
@@ -43,6 +52,11 @@ pub struct ServerOptions {
     /// How long `login` keeps a code form (elicitation) open before it returns `code_required`
     /// (then `login_code` takes the code). Clients time out tool calls, so this stays short.
     pub elicit_wait: Duration,
+    /// Where `ans_download` saves files when the call names no directory (default:
+    /// `<state_dir>/downloads`).
+    pub downloads_dir: Option<PathBuf>,
+    /// The current local Dutch time (`2026-12-02T09:30`) for assignment phases; tests fix it.
+    pub now: fn() -> String,
 }
 
 impl Default for ServerOptions {
@@ -53,14 +67,18 @@ impl Default for ServerOptions {
             step_wait: Duration::from_secs(25),
             wait: Duration::from_secs(45),
             elicit_wait: Duration::from_secs(50),
+            downloads_dir: None,
+            now: wh_ans::when::amsterdam_now,
         }
     }
 }
 
-struct Inner {
+pub(crate) struct Inner {
     /// `Err`: why there is no manager (no account, broken config); every tool says so.
     manager: Result<Arc<Manager>, String>,
-    opts: ServerOptions,
+    /// The Ans client on the same manager.
+    pub(crate) ans: Result<AnsClient<DynStore>, String>,
+    pub(crate) opts: ServerOptions,
     /// The current or last login job of this server.
     job: Mutex<Option<Arc<LoginJob>>>,
 }
@@ -68,7 +86,7 @@ struct Inner {
 #[derive(Clone)]
 pub struct WhServer {
     tool_router: ToolRouter<WhServer>,
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -116,27 +134,30 @@ impl std::fmt::Debug for CodeInput {
     }
 }
 
-#[tool_router]
+#[tool_router(router = session_router)]
 impl WhServer {
     /// `manager` is `Err(reason)` when there is no usable account (no account, or a config file
     /// that cannot be read): every tool then returns the reason.
     pub fn new(manager: Result<Manager, String>, opts: ServerOptions) -> Self {
+        let manager = manager.map(Arc::new);
         Self {
-            tool_router: Self::tool_router(),
+            // one router per source, combined
+            tool_router: Self::session_router() + Self::ans_router(),
             inner: Arc::new(Inner {
-                manager: manager.map(Arc::new),
+                ans: manager.clone().map(AnsClient::new),
+                manager,
                 opts,
                 job: Mutex::new(None),
             }),
         }
     }
 
-    fn manager(&self) -> Result<&Arc<Manager>, String> {
+    pub(crate) fn manager(&self) -> Result<&Arc<Manager>, String> {
         self.inner.manager.as_ref().map_err(Clone::clone)
     }
 
     /// Whether this server's own login job is running.
-    async fn own_login_running(&self) -> bool {
+    pub(crate) async fn own_login_running(&self) -> bool {
         self.current_job().await.is_some_and(|j| !j.is_finished())
     }
 

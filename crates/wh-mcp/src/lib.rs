@@ -1,6 +1,9 @@
 //! The MCP server (rmcp, stdio): session tools (`login`, `login_wait`, `login_code`, `status`,
-//! `logout`). Source tools follow in later phases.
+//! `logout`) and Ans tools (`ans_courses`, `ans_assignments`, `ans_result`, `ans_download`).
+//! Each source has its own tool router; the server combines them.
 
+pub mod ans_output;
+pub mod ans_tools;
 pub mod errors;
 pub mod job;
 pub mod output;

@@ -3386,7 +3386,10 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "url",
+ "wh-ans",
  "wh-auth",
+ "wh-http",
  "wh-session",
  "wiremock",
 ]

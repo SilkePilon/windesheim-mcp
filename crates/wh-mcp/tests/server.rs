@@ -60,6 +60,7 @@ fn opts() -> ServerOptions {
         step_wait: Duration::from_secs(5),
         wait: Duration::from_secs(10),
         elicit_wait: Duration::from_secs(50),
+        ..ServerOptions::default()
     }
 }
 
@@ -107,48 +108,79 @@ fn structured(result: &CallToolResult) -> &Value {
         .expect("structured content")
 }
 
+/// Annotation hints: (readOnly, destructive, idempotent, openWorld).
+type Hints = (Option<bool>, Option<bool>, Option<bool>, Option<bool>);
+
+/// Every tool with its hints.
+const TOOLS: &[(&str, Hints)] = &[
+    (
+        "ans_assignments",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
+    (
+        "ans_courses",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
+    // reads Ans, but writes a new local file
+    (
+        "ans_download",
+        (Some(false), Some(false), Some(false), Some(true)),
+    ),
+    (
+        "ans_result",
+        (Some(true), Some(false), Some(true), Some(true)),
+    ),
+    ("login", (Some(false), Some(false), Some(false), Some(true))),
+    (
+        "login_code",
+        (Some(false), Some(false), Some(false), Some(true)),
+    ),
+    ("login_wait", (Some(true), None, None, Some(true))),
+    // `forget_password` removes the stored password
+    ("logout", (Some(false), Some(true), Some(true), Some(false))),
+    ("status", (Some(true), None, None, Some(true))),
+];
+
 #[tokio::test]
-async fn lists_the_session_tools_with_annotations_and_schemas() {
+async fn lists_every_tool_with_annotations_and_schemas() {
     let client = connect(no_account()).await;
     let info = client.peer_info().unwrap();
     assert_eq!(
         info.server_info.as_ref().map(|s| s.name.as_str()),
         Some("windesheim-mcp")
     );
-    assert!(
-        info.instructions.as_deref().unwrap().contains("login_wait"),
-        "{info:?}"
-    );
+    let instructions = info.instructions.as_deref().unwrap();
+    assert!(instructions.contains("login_wait"), "{info:?}");
+    assert!(instructions.contains("ans_result"), "{info:?}");
 
     let tools = client.list_all_tools().await.unwrap();
     let mut names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
     names.sort();
-    assert_eq!(
-        names,
-        ["login", "login_code", "login_wait", "logout", "status"]
-    );
-    for tool in &tools {
+    let expected: Vec<&str> = TOOLS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, expected);
+    for &(name, hints) in TOOLS {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
         let schema = tool
             .output_schema
             .as_ref()
-            .unwrap_or_else(|| panic!("{} has no outputSchema", tool.name));
-        assert_eq!(schema.get("type"), Some(&json!("object")), "{}", tool.name);
+            .unwrap_or_else(|| panic!("{name} has no outputSchema"));
+        assert_eq!(schema.get("type"), Some(&json!("object")), "{name}");
+        let ann = tool
+            .annotations
+            .clone()
+            .unwrap_or_else(|| panic!("{name} has no annotations"));
+        assert_eq!(
+            (
+                ann.read_only_hint,
+                ann.destructive_hint,
+                ann.idempotent_hint,
+                ann.open_world_hint
+            ),
+            hints,
+            "{name}"
+        );
+        assert!(ann.title.is_some(), "{name} has no title");
     }
-    let ann = |name: &str| {
-        tools
-            .iter()
-            .find(|t| t.name == name)
-            .and_then(|t| t.annotations.clone())
-            .unwrap_or_else(|| panic!("{name} has no annotations"))
-    };
-    assert_eq!(ann("status").read_only_hint, Some(true));
-    assert_eq!(ann("login_wait").read_only_hint, Some(true));
-    assert_eq!(ann("login").read_only_hint, Some(false));
-    assert_eq!(ann("login").open_world_hint, Some(true));
-    assert_eq!(ann("login_code").read_only_hint, Some(false));
-    assert_eq!(ann("logout").read_only_hint, Some(false));
-    // `forget_password` removes the stored password
-    assert_eq!(ann("logout").destructive_hint, Some(true));
     let login_code = tools.iter().find(|t| t.name == "login_code").unwrap();
     let input = serde_json::to_value(&login_code.input_schema).unwrap();
     assert_eq!(input["required"], json!(["code"]), "{input}");

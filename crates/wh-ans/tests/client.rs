@@ -397,3 +397,51 @@ async fn a_pagination_loop_is_site_changed_not_refused() {
     assert!(matches!(out, Err(AnsError::SiteChanged { .. })));
     assert_eq!(hits(&server, &format!("{COURSE}/assignments")).await, 20);
 }
+
+#[tokio::test]
+async fn assignments_by_course_name_or_id() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    page(
+        &server,
+        "/universities/178/courses",
+        fixture("courses.html", &base),
+    )
+    .await;
+    page(
+        &server,
+        &format!("{COURSE}/assignments"),
+        fixture("assignments.html", &base),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = client(&server, dir.path());
+    let all = c.find_assignments(None).await.unwrap().result.unwrap();
+    assert_eq!(all.len(), 29);
+    let by_name = c
+        .find_assignments(Some("propedeuse bc1"))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(by_name.len(), 29);
+    let by_id = c
+        .find_assignments(Some("716245"))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(by_id.len(), 29);
+    // the course list was read twice (no id given), the assignments three times
+    assert_eq!(hits(&server, "/universities/178/courses").await, 2);
+    let err = c
+        .find_assignments(Some("Wiskunde"))
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(
+        matches!(err, AnsError::NotFound(ref m) if m.contains("\"wiskunde\"") && m.contains("BC1")),
+        "{err}"
+    );
+}

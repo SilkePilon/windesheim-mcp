@@ -114,6 +114,17 @@ pub(crate) fn checked(site: &Site, page: Page) -> Step<Page> {
     })
 }
 
+/// The renewal to report for several calls: a silent Ans re-login wins.
+fn most(a: Renewal, b: Renewal) -> Renewal {
+    match (a, b) {
+        (Renewal::SilentAnsRelogin, _) | (_, Renewal::SilentAnsRelogin) => {
+            Renewal::SilentAnsRelogin
+        }
+        (Renewal::Silent, _) | (_, Renewal::Silent) => Renewal::Silent,
+        _ => Renewal::None,
+    }
+}
+
 impl<S: SecretStore + 'static> AnsClient<S> {
     pub fn new(manager: Arc<SessionManager<S>>) -> Self {
         Self {
@@ -212,6 +223,69 @@ impl<S: SecretStore + 'static> AnsClient<S> {
             }))
         })
         .await
+    }
+
+    /// The assignments of every course of Ans' current school year, or of the course whose id is
+    /// `course`, or of the courses whose name contains it (case-insensitive). No matching course
+    /// is [`AnsError::NotFound`] with the course names.
+    pub async fn find_assignments(&self, course: Option<&str>) -> Outcome<Vec<Assignment>> {
+        let mut renewal = Renewal::None;
+        let ids: Vec<u64> = match course.map(str::trim) {
+            Some(c) if c.parse::<u64>().is_ok() => vec![c.parse().unwrap_or_default()],
+            filter => {
+                let answer = self.courses(None).await?;
+                renewal = most(renewal, answer.renewal);
+                let courses = match answer.result {
+                    Ok(courses) => courses,
+                    Err(e) => {
+                        return Ok(Answer {
+                            result: Err(e),
+                            renewal,
+                        });
+                    }
+                };
+                let filter = filter.map(str::to_lowercase);
+                let ids: Vec<u64> = courses
+                    .iter()
+                    .filter(|c| {
+                        filter
+                            .as_ref()
+                            .is_none_or(|f| c.name.to_lowercase().contains(f.as_str()))
+                    })
+                    .map(|c| c.id)
+                    .collect();
+                if let Some(f) = filter.filter(|_| ids.is_empty()) {
+                    let names: Vec<&str> = courses.iter().map(|c| c.name.as_str()).collect();
+                    let e = AnsError::NotFound(format!(
+                        "no Ans course matches {f:?}; the courses are: {}",
+                        names.join("; ")
+                    ));
+                    return Ok(Answer {
+                        result: Err(e),
+                        renewal,
+                    });
+                }
+                ids
+            }
+        };
+        let mut all = Vec::new();
+        for id in ids {
+            let answer = self.assignments(id).await?;
+            renewal = most(renewal, answer.renewal);
+            match answer.result {
+                Ok(list) => all.extend(list),
+                Err(e) => {
+                    return Ok(Answer {
+                        result: Err(e),
+                        renewal,
+                    });
+                }
+            }
+        }
+        Ok(Answer {
+            result: Ok(all),
+            renewal,
+        })
     }
 
     /// The results feed: the newest results (`month: None`) or those of an older period

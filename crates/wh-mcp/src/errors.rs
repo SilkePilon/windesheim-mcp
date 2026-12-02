@@ -1,6 +1,6 @@
-//! Tool text for session errors, shared by every tool (the session tools now, the source tools
-//! of later phases).
+//! Tool text for session errors and Ans' own errors, shared by every tool.
 
+use wh_ans::AnsError;
 use wh_session::{Renewal, SessionError};
 
 /// Advice when the login lock is held by another windesheim-mcp process.
@@ -34,6 +34,30 @@ pub fn session_error_text(e: &SessionError, own_login_running: bool) -> String {
     match e.renewal() {
         Renewal::SilentAnsRelogin => format!("{text} {ANS_RELOGIN_NOTICE}"),
         Renewal::None | Renewal::Silent => text,
+    }
+}
+
+/// [`ANS_RELOGIN_NOTICE`] when a silent Ans re-login happened (for the `notice` field of a
+/// successful result).
+pub fn renewal_notice(renewal: Renewal) -> Option<String> {
+    match renewal {
+        Renewal::SilentAnsRelogin => Some(ANS_RELOGIN_NOTICE.to_owned()),
+        Renewal::None | Renewal::Silent => None,
+    }
+}
+
+/// The text a tool returns for Ans' own answer `e` (the session worked), with
+/// [`ANS_RELOGIN_NOTICE`] when a silent Ans re-login happened first.
+pub fn ans_error_text(e: &AnsError, renewal: Renewal) -> String {
+    let text = match e {
+        AnsError::SiteChanged { .. } => format!(
+            "{e}. Ans changed its pages; this windesheim-mcp version cannot read this one yet"
+        ),
+        other => other.to_string(),
+    };
+    match renewal_notice(renewal) {
+        Some(notice) => format!("{text} {notice}"),
+        None => text,
     }
 }
 
@@ -85,6 +109,33 @@ mod tests {
         let text = session_error_text(&e, false);
         assert!(text.starts_with("the session file is corrupt"), "{text}");
         assert!(text.ends_with(ANS_RELOGIN_NOTICE), "{text}");
+    }
+
+    #[test]
+    fn ans_errors_keep_their_text_and_report_a_relogin() {
+        let e = AnsError::Refused("\"DP18\" is already submitted".into());
+        assert_eq!(
+            ans_error_text(&e, Renewal::None),
+            "\"DP18\" is already submitted"
+        );
+        let text = ans_error_text(&e, Renewal::SilentAnsRelogin);
+        assert!(text.ends_with(ANS_RELOGIN_NOTICE), "{text}");
+        let changed = AnsError::SiteChanged {
+            page: "result",
+            detail: "no main content".into(),
+            url: "https://ans.app/results/1".into(),
+            dump: None,
+        };
+        let text = ans_error_text(&changed, Renewal::Silent);
+        assert!(
+            text.contains("no main content") && text.contains("cannot read"),
+            "{text}"
+        );
+        assert_eq!(renewal_notice(Renewal::Silent), None);
+        assert_eq!(
+            renewal_notice(Renewal::SilentAnsRelogin).as_deref(),
+            Some(ANS_RELOGIN_NOTICE)
+        );
     }
 
     #[test]
