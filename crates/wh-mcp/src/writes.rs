@@ -109,9 +109,12 @@ impl WhServer {
                 Ok((written, preview_notice))
             }
             Confirmation::Given => {
-                let (done, notice) = self
-                    .write_answer(write().await, texts, preview_notice)
-                    .await?;
+                let outcome = write().await;
+                // the write may have changed the lists `deadlines` and `whats_new` keep
+                if let Ok(core) = &self.inner.core {
+                    core.invalidate();
+                }
+                let (done, notice) = self.write_answer(outcome, texts, preview_notice).await?;
                 Ok((Written::Done(done), notice))
             }
         }

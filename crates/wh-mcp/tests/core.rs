@@ -116,12 +116,24 @@ fn manager(
     dir: &std::path::Path,
     mijn_token: bool,
 ) -> Result<Manager, String> {
+    manager_with(server, dir, mijn_token, true)
+}
+
+/// [`manager`], with or without an Ans session cookie.
+fn manager_with(
+    server: &MockServer,
+    dir: &std::path::Path,
+    mijn_token: bool,
+    ans_cookie: bool,
+) -> Result<Manager, String> {
     let ep = Endpoints::for_base(&server.uri().parse().unwrap());
     let jar = wh_http::jar_from_json("").unwrap();
     {
         let mut jar = jar.lock().unwrap();
-        jar.parse("__Host-ans_session=old; Path=/", &ep.ans)
-            .unwrap();
+        if ans_cookie {
+            jar.parse("__Host-ans_session=old; Path=/", &ep.ans)
+                .unwrap();
+        }
         jar.parse("d2lSessionVal=old; Path=/", &ep.brightspace)
             .unwrap();
     }
@@ -298,6 +310,78 @@ async fn a_source_without_a_session_is_reported_not_fatal() {
             .unwrap()
             .iter()
             .any(|i| i["source"] == "ans")
+    );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_source_that_needs_a_login_is_login_required_and_read_once() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    brightspace(&server).await;
+    mijn(&server).await;
+    // Ans has ended the session, and ADFS shows its login form: only a 2FA login helps
+    for at in ["/my/results", "/universities/178/courses"] {
+        Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/saml/surf/index"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("location", "/adfs/ls/?SAMLRequest=REQ"),
+        )
+        .mount(&server)
+        .await;
+    let login_form = std::fs::read_to_string(format!(
+        "{}/../wh-auth/tests/fixtures/adfs_login.html",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+    .replace("https://sts.windesheim.nl:443", &base);
+    Mock::given(method("GET"))
+        .and(path("/adfs/ls/"))
+        .respond_with(body("text/html; charset=utf-8", login_form))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = connect(manager_with(&server, dir.path(), true, false)).await;
+    let out = structured(&call(&client, "whats_new", json!({ "since": "2026-11-01" })).await);
+    let ans: Vec<&Value> = out["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["source"] == "ans")
+        .collect();
+    assert_eq!(ans.len(), 2, "{out}");
+    assert!(
+        ans.iter().all(|s| s["state"] == "login_required"),
+        "{ans:?}"
+    );
+    assert!(
+        ans.iter()
+            .all(|s| s["message"].as_str().unwrap().contains("login")),
+        "{ans:?}"
+    );
+    // the second Ans read was not tried: one way through the login pages only
+    let adfs = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/saml/surf/index")
+        .count();
+    assert_eq!(adfs, 1);
+    assert!(
+        out["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["source"] != "ans")
+            .all(|s| s["state"] == "ok"),
+        "{out}"
     );
     client.cancel().await.unwrap();
 }

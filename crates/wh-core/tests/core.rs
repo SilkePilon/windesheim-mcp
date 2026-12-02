@@ -174,3 +174,39 @@ async fn a_new_folder_is_reported_once() {
             .any(|i| i.kind == Kind::NewAssignment)
     );
 }
+
+#[tokio::test]
+async fn a_kept_list_is_still_reported_with_its_time_and_invalidate_forgets_it() {
+    let server = MockServer::start().await;
+    ans(&server).await;
+    brightspace(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = core(&server, dir.path());
+    let first = c.deadlines(None, None).await.unwrap();
+    assert!(first.gathered.runs.iter().all(|r| r.cached_at.is_none()));
+    let second = c.deadlines(None, None).await.unwrap();
+    let runs: Vec<(Origin, &str, Option<i64>)> = second
+        .gathered
+        .runs
+        .iter()
+        .map(|r| (r.source, r.part, r.cached_at))
+        .collect();
+    assert_eq!(
+        runs,
+        vec![
+            (Origin::Ans, "assignments", Some(common::fixed_now())),
+            (
+                Origin::Brightspace,
+                "assignments",
+                Some(common::fixed_now())
+            ),
+            (Origin::Brightspace, "calendar", None),
+        ]
+    );
+    // a clone shares the kept lists; after a write they are read again
+    let before = hits(&server, "/universities/178/courses").await;
+    c.clone().invalidate();
+    let third = c.deadlines(None, None).await.unwrap();
+    assert!(third.gathered.runs.iter().all(|r| r.cached_at.is_none()));
+    assert_eq!(hits(&server, "/universities/178/courses").await, before + 1);
+}

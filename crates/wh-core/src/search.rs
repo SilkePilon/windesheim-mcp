@@ -21,7 +21,7 @@ use wh_session::SecretStore;
 
 use crate::core::Core;
 use crate::item::Origin;
-use crate::run::{Failure, SourceRun, record};
+use crate::run::{Failure, SourceRun, read};
 
 /// How long a source's part of the index is used before it is rebuilt.
 pub const INDEX_SECS: i64 = 30 * 60;
@@ -235,22 +235,25 @@ impl<S: SecretStore + 'static> Core<S> {
     }
 
     async fn bs_docs(&self, runs: &mut Vec<SourceRun>) -> Option<Vec<Doc>> {
-        let courses = record(
+        let courses = read(
             runs,
             Origin::Brightspace,
             "courses",
-            self.bs.courses(false).await,
+            self.bs.courses(false),
             Failure::Brightspace,
-        )?;
+        )
+        .await?;
         let mut docs = Vec::new();
         for c in &courses {
-            let content = record(
+            let course = c.id.to_string();
+            let content = read(
                 runs,
                 Origin::Brightspace,
                 "content",
-                self.bs.content(&c.id.to_string(), None).await,
+                self.bs.content(&course, None),
                 Failure::Brightspace,
-            )?;
+            )
+            .await?;
             content_docs(c.id, &c.name, &content.modules, &[], &mut docs);
         }
         for a in self.bs_assignments(runs).await? {
@@ -267,13 +270,14 @@ impl<S: SecretStore + 'static> Core<S> {
                 url: None,
             });
         }
-        let news = record(
+        let news = read(
             runs,
             Origin::Brightspace,
             "announcements",
-            self.bs.announcements(None, None).await,
+            self.bs.announcements(None, None),
             Failure::Brightspace,
-        )?;
+        )
+        .await?;
         for n in &news {
             for f in &n.attachments {
                 docs.push(file_doc(f, &n.course, vec![n.title.clone()]));
@@ -293,18 +297,17 @@ impl<S: SecretStore + 'static> Core<S> {
 
     async fn mijn_docs(&self, runs: &mut Vec<SourceRun>) -> Option<Vec<Doc>> {
         // personal messages are not indexed, so their query is not sent
-        let news = record(
+        let news = read(
             runs,
             Origin::Mijn,
             "news",
-            self.mijn
-                .news_of(
-                    &[wh_mijn::NewsKind::News, wh_mijn::NewsKind::Announcement],
-                    None,
-                )
-                .await,
+            self.mijn.news_of(
+                &[wh_mijn::NewsKind::News, wh_mijn::NewsKind::Announcement],
+                None,
+            ),
             Failure::Mijn,
-        )?;
+        )
+        .await?;
         Some(
             news.items
                 .iter()

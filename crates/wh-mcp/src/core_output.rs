@@ -30,6 +30,11 @@ pub struct SourceReport {
     pub state: ReadState,
     /// Why it failed (the same text the source's own tool would give).
     pub message: Option<String>,
+    /// Not read now: a list kept from a read at this local time (in this server process, at most
+    /// two minutes old; forgotten after an upload or submission).
+    pub cached_at: Option<String>,
+    /// The age of that kept list in seconds.
+    pub age_s: Option<i64>,
 }
 
 /// The reports of `runs`, and the re-login notice when a silent Ans re-login happened.
@@ -59,6 +64,8 @@ pub fn reports(runs: &[SourceRun], own_login_running: bool) -> (Vec<SourceReport
                 part: r.part.to_owned(),
                 state,
                 message,
+                cached_at: r.cached_at.map(wh_http::clock::amsterdam_local),
+                age_s: r.age_s,
             }
         })
         .collect();
@@ -67,6 +74,11 @@ pub fn reports(runs: &[SourceRun], own_login_running: bool) -> (Vec<SourceReport
         .any(|r| r.renewal == Renewal::SilentAnsRelogin)
         .then(|| ANS_RELOGIN_NOTICE.to_owned());
     (out, notice)
+}
+
+/// " Note: …." for every note.
+fn noted(notes: &[String]) -> String {
+    notes.iter().map(|n| format!(" Note: {n}.")).collect()
 }
 
 /// " Not complete: …" for the reads that failed, or nothing.
@@ -104,6 +116,8 @@ pub struct DeadlinesOutput {
     /// By deadline (local time in `at`); an item two sources list once, with `also`.
     pub items: Vec<Item>,
     pub sources: Vec<SourceReport>,
+    /// Remarks about the answer.
+    pub notes: Vec<String>,
     pub notice: Option<String>,
     pub message: String,
 }
@@ -112,17 +126,19 @@ impl DeadlinesOutput {
     pub fn new(d: wh_core::Deadlines, own_login_running: bool) -> Self {
         let (sources, notice) = reports(&d.gathered.runs, own_login_running);
         let message = format!(
-            "{} deadline(s) from {} to {} (Ans assignments, Brightspace folders and calendar).{}",
+            "{} deadline(s) from {} to {} (Ans assignments, Brightspace folders and calendar).{}{}",
             d.gathered.items.len(),
             d.from,
             d.to,
-            incomplete(&sources)
+            incomplete(&sources),
+            noted(&d.gathered.notes)
         );
         Self {
             from: d.from,
             to: d.to,
             items: d.gathered.items,
             sources,
+            notes: d.gathered.notes,
             notice,
             message,
         }
@@ -139,6 +155,8 @@ pub struct WhatsNewOutput {
     /// Newest first; newly listed assignments (no time of their own) last.
     pub items: Vec<Item>,
     pub sources: Vec<SourceReport>,
+    /// Remarks about the answer (a list that was cut, markers that were reset).
+    pub notes: Vec<String>,
     pub notice: Option<String>,
     pub message: String,
 }
@@ -149,12 +167,14 @@ impl WhatsNewOutput {
         let message = match w.gathered.items.len() {
             0 => "Nothing new.".to_owned(),
             n => format!("{n} new item(s), newest first."),
-        } + &incomplete(&sources);
+        } + &incomplete(&sources)
+            + &noted(&w.gathered.notes);
         Self {
             since: names(w.since),
             marked: w.marked,
             items: w.gathered.items,
             sources,
+            notes: w.gathered.notes,
             notice,
             message,
         }
@@ -199,5 +219,27 @@ impl SearchOutput {
             notice,
             message,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_list_is_reported_with_its_time_and_age() {
+        let mut runs = Vec::new();
+        wh_core::run::cached(
+            &mut runs,
+            Origin::Ans,
+            "assignments",
+            1_796_200_200,
+            1_796_200_260,
+        );
+        let (out, notice) = reports(&runs, false);
+        assert_eq!(notice, None);
+        assert_eq!(out[0].state, ReadState::Ok);
+        assert_eq!(out[0].cached_at.as_deref(), Some("2026-12-02T09:30"));
+        assert_eq!(out[0].age_s, Some(60));
     }
 }

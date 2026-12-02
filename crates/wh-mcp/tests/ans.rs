@@ -621,6 +621,20 @@ async fn an_upload_the_student_confirms_in_the_form() {
     let handler = ConfirmClient::new(Answer::Confirm(true));
     let (options, codes) = opts_codes();
     let client = connect_with(manager(&server, dir.path(), true), options, handler.clone()).await;
+    // `deadlines` keeps the assignment list; the upload makes it read the list again
+    course_pages(&server).await;
+    let course_reads = || async {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path() == "/universities/178/courses")
+            .count()
+    };
+    structured(&call(&client, "deadlines", json!({})).await);
+    structured(&call(&client, "deadlines", json!({})).await);
+    assert_eq!(course_reads().await, 1);
 
     let out = structured(
         &call(
@@ -633,6 +647,8 @@ async fn an_upload_the_student_confirms_in_the_form() {
     .clone();
     assert_eq!(out["state"], "done", "{out}");
     assert_eq!(out["upload"]["name"], "verslag.pdf");
+    structured(&call(&client, "deadlines", json!({})).await);
+    assert_eq!(course_reads().await, 2);
     assert!(out.get("confirm_token").is_none(), "{out}");
     assert!(codes.lock().unwrap().is_empty());
     let asked = handler.asked.lock().unwrap().clone();

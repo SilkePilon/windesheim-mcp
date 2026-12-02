@@ -1,14 +1,17 @@
 //! `deadlines` and `whats_new`: every source read on its own (a failing source is a failed run,
 //! never a failed call), merged into one list.
 //!
-//! Lock budget: every source read takes the global session lock once (`with_session`), one read
+//! Lock budget: every source read takes the global session lock once per `with_session`, one read
 //! after the other (the lock serialises them anyway; there is no fan-out). `deadlines` takes it
-//! 2 + (Ans courses) times for Ans (the course list, then one per course) and twice for
-//! Brightspace (folders with the student's submissions, calendar); `whats_new` takes it for the
-//! Ans results feed, the Ans assignments, Brightspace announcements and folders, mijn results and
-//! mijn news. The assignment and folder lists (the costly reads) are kept for
-//! [`MEMO_SECS`] in this process, so `deadlines`, `whats_new` and a prompt that calls both read
-//! them once.
+//! 1 + (Ans courses) times for Ans (the course list, then one per course) and twice for
+//! Brightspace (the folders with the student's submissions, the calendar); `whats_new` takes it
+//! once each for the Ans results feed, Brightspace announcements and folders, mijn results and
+//! mijn news, and 1 + (Ans courses) times for the Ans assignments. The assignment and folder
+//! lists (the costly reads) are kept for [`MEMO_SECS`] in this process, so `deadlines`,
+//! `whats_new` and a prompt that calls both read them once; a kept list is still a run, with its
+//! `cached_at`. [`Core::invalidate`] forgets them (after a write). After a lock timeout no further
+//! read is tried, and after a read that needs a login no further read of that source
+//! ([`crate::run::read`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -22,7 +25,7 @@ use wh_session::SecretStore;
 
 use crate::item::{self, Item, Origin};
 use crate::merge;
-use crate::run::{Failure, Gathered, SourceRun, record};
+use crate::run::{Failure, Gathered, SourceRun, cached, read};
 use crate::seen::Seen;
 
 /// How long the assignment and folder lists are reused.
@@ -42,12 +45,19 @@ struct Memos {
     bs_assignments: Memo<wh_brightspace::Assignment>,
 }
 
-fn fresh<T: Clone>(memo: &Memo<T>, now: i64) -> Option<Vec<T>> {
+/// The kept list and when it was read, while it is fresh.
+fn fresh<T: Clone>(memo: &Memo<T>, now: i64) -> Option<(i64, Vec<T>)> {
     let guard = memo.lock().ok()?;
     guard
         .as_ref()
         .filter(|(at, _)| now - at < MEMO_SECS && now >= *at)
-        .map(|(_, v)| v.clone())
+        .cloned()
+}
+
+fn forget<T>(memo: &Memo<T>) {
+    if let Ok(mut guard) = memo.lock() {
+        *guard = None;
+    }
 }
 
 fn keep<T>(memo: &Memo<T>, now: i64, value: Vec<T>) {
@@ -136,22 +146,31 @@ impl<S: SecretStore + 'static> Core<S> {
         (self.now)()
     }
 
+    /// Forget the kept assignment and folder lists (in every clone of this `Core`): a write
+    /// (upload, submission) may have changed them.
+    pub fn invalidate(&self) {
+        forget(&self.memos.ans_assignments);
+        forget(&self.memos.bs_assignments);
+    }
+
     /// Every Ans assignment of the current school year (kept for [`MEMO_SECS`]).
     pub(crate) async fn ans_assignments(
         &self,
         runs: &mut Vec<SourceRun>,
     ) -> Option<Vec<wh_ans::Assignment>> {
         let now = self.now();
-        if let Some(list) = fresh(&self.memos.ans_assignments, now) {
+        if let Some((at, list)) = fresh(&self.memos.ans_assignments, now) {
+            cached(runs, Origin::Ans, "assignments", at, now);
             return Some(list);
         }
-        let list = record(
+        let list = read(
             runs,
             Origin::Ans,
             "assignments",
-            self.ans.find_assignments(None).await,
+            self.ans.find_assignments(None),
             Failure::Ans,
-        )?;
+        )
+        .await?;
         keep(&self.memos.ans_assignments, now, list.clone());
         Some(list)
     }
@@ -162,16 +181,18 @@ impl<S: SecretStore + 'static> Core<S> {
         runs: &mut Vec<SourceRun>,
     ) -> Option<Vec<wh_brightspace::Assignment>> {
         let now = self.now();
-        if let Some(list) = fresh(&self.memos.bs_assignments, now) {
+        if let Some((at, list)) = fresh(&self.memos.bs_assignments, now) {
+            cached(runs, Origin::Brightspace, "assignments", at, now);
             return Some(list);
         }
-        let list = record(
+        let list = read(
             runs,
             Origin::Brightspace,
             "assignments",
-            self.bs.assignments(None).await,
+            self.bs.assignments(None),
             Failure::Brightspace,
-        )?;
+        )
+        .await?;
         keep(&self.memos.bs_assignments, now, list.clone());
         Some(list)
     }
@@ -211,13 +232,15 @@ impl<S: SecretStore + 'static> Core<S> {
         if let Some(list) = &folders {
             items.extend(list.iter().map(item::bs_folder).filter(within));
         }
-        if let Some(events) = record(
+        if let Some(events) = read(
             &mut runs,
             Origin::Brightspace,
             "calendar",
-            self.bs.calendar(Some(&from_day), Some(&to_day)).await,
+            self.bs.calendar(Some(&from_day), Some(&to_day)),
             Failure::Brightspace,
-        ) {
+        )
+        .await
+        {
             let events =
                 merge::without_folder_events(events, folders.as_deref().unwrap_or_default());
             items.extend(events.iter().map(item::bs_event).filter(within));
@@ -228,6 +251,7 @@ impl<S: SecretStore + 'static> Core<S> {
             gathered: Gathered {
                 items: merge::merged(items),
                 runs,
+                notes: Vec::new(),
             },
         })
     }
@@ -259,16 +283,19 @@ impl<S: SecretStore + 'static> Core<S> {
         let mut runs = Vec::new();
         let mut items: Vec<Item> = Vec::new();
         let mut fresh_list: Vec<Item> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
 
         // Ans: the results feed (dates only) and new assignments
         let ans_day = local(Origin::Ans)[..10].to_owned();
-        if let Some(feed) = record(
+        if let Some(feed) = read(
             &mut runs,
             Origin::Ans,
             "results",
-            self.ans.results_feed(None).await,
+            self.ans.results_feed(None),
             Failure::Ans,
-        ) {
+        )
+        .await
+        {
             items.extend(
                 feed.entries
                     .iter()
@@ -290,15 +317,16 @@ impl<S: SecretStore + 'static> Core<S> {
         }
 
         // Brightspace: announcements since, new folders
-        if let Some(list) = record(
+        let bs_since = local(Origin::Brightspace);
+        if let Some(list) = read(
             &mut runs,
             Origin::Brightspace,
             "announcements",
-            self.bs
-                .announcements(None, Some(&local(Origin::Brightspace)))
-                .await,
+            self.bs.announcements(None, Some(&bs_since)),
             Failure::Brightspace,
-        ) {
+        )
+        .await
+        {
             // Brightspace filters by `since` itself; an item it still sends is checked again
             let bs_cut = cut[&Origin::Brightspace];
             items.extend(
@@ -322,13 +350,15 @@ impl<S: SecretStore + 'static> Core<S> {
 
         // mijn: official results changed since, news, announcements and messages since
         let mijn_cut = cut[&Origin::Mijn];
-        if let Some(results) = record(
+        if let Some(results) = read(
             &mut runs,
             Origin::Mijn,
             "official results",
-            self.mijn.official_results(None).await,
+            self.mijn.official_results(None),
             Failure::Mijn,
-        ) {
+        )
+        .await
+        {
             let mut ids = BTreeSet::new();
             for t in results.tests.iter().chain(&results.latest) {
                 let it = item::mijn_test(t);
@@ -337,14 +367,18 @@ impl<S: SecretStore + 'static> Core<S> {
                 }
             }
         }
-        if let Some(list) = record(
+        let mijn_since = local(Origin::Mijn);
+        if let Some(news) = read(
             &mut runs,
             Origin::Mijn,
             "news",
-            self.mijn.news(None, Some(&local(Origin::Mijn))).await,
+            self.mijn.news(None, Some(&mijn_since)),
             Failure::Mijn,
-        ) {
-            items.extend(list.items.iter().map(item::mijn_news));
+        )
+        .await
+        {
+            items.extend(news.items.iter().map(item::mijn_news));
+            notes.extend(news.notes.iter().map(|n| format!("mijn.windesheim: {n}")));
         }
 
         items.sort_by(|a, b| b.at_unix.cmp(&a.at_unix).then(a.source.cmp(&b.source)));
@@ -371,7 +405,7 @@ impl<S: SecretStore + 'static> Core<S> {
                 .map(|o| (*o, clock::amsterdam_local(cut[o])))
                 .collect(),
             marked,
-            gathered: Gathered { items, runs },
+            gathered: Gathered { items, runs, notes },
         })
     }
 }
