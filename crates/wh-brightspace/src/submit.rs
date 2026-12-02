@@ -7,6 +7,9 @@
 //! 3. `POST /d2l/api/le/(v)/(orgUnitId)/dropbox/folders/(folderId)/submissions/mysubmissions/`
 //!    as `multipart/mixed`: a JSON `RichText` part (the comment, empty), then the file part
 //!    (`Content-Disposition: form-data; name=""; filename="…"`), streamed from the checked file.
+//!    The token header is marked sensitive, and a redirect is not followed: a redirect to the
+//!    login page means the session ended, any other one is unconfirmed (no other host ever gets
+//!    the session's cookies).
 //! 4. Read the submissions again: a new submission with the file must be there.
 //!
 //! All of it runs once ([`SessionManager::with_session_once`]) under the session lock (the POST
@@ -23,6 +26,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use reqwest::header::HeaderValue;
 use tokio::io::AsyncReadExt;
 use wh_http::files::{self, FileProblem, LocalFile, progress_reader, send_idle};
 use wh_http::{Page, clock, safe_url};
@@ -357,9 +361,20 @@ impl<S: SecretStore + 'static> BsClient<S> {
             let length = head.len() as u64 + local.size + tail.len() as u64;
             let reader = Cursor::new(head).chain(file.take(local.size)).chain(Cursor::new(tail));
             let (body, progress) = progress_reader(reader);
+            // never in a log or a `Debug` print of the request
+            let Ok(mut token) = HeaderValue::from_str(&token) else {
+                return Ok(Err(BsError::SiteChanged {
+                    what: "xsrf token",
+                    detail: "no usable referrerToken".into(),
+                    url: safe_url(&page.url),
+                }));
+            };
+            token.set_sensitive(true);
+            // a redirect is not followed: the answer to the POST is what counts, and another
+            // host never gets the session's cookies
             let request = site
                 .http
-                .client()
+                .without_redirects()?
                 .post(target)
                 .header("Content-Type", format!("multipart/mixed; boundary={b}"))
                 .header("Content-Length", length)
@@ -374,6 +389,27 @@ impl<S: SecretStore + 'static> BsClient<S> {
                 };
                 let status = resp.status().as_u16();
                 let url = resp.url().clone();
+                if (300..=399).contains(&status) {
+                    // a redirect to the login page: the session ended (→ unconfirmed)
+                    let landing = resp
+                        .headers()
+                        .get("location")
+                        .and_then(|l| l.to_str().ok())
+                        .and_then(|l| url.join(l).ok());
+                    if let Some(landing) = landing {
+                        let landing = Page {
+                            url: landing,
+                            status: 200,
+                            body: String::new(),
+                        };
+                        if site.signed_out(&landing) {
+                            return Err(SessionError::SignedOut);
+                        }
+                    }
+                    return Ok(Err(BsError::Unconfirmed(format!(
+                        "{AFTER_POST}: Brightspace answered HTTP {status}"
+                    ))));
+                }
                 let text = tokio::time::timeout(idle, resp.text())
                     .await
                     .ok()

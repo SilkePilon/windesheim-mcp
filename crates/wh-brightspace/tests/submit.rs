@@ -574,11 +574,6 @@ async fn a_login_page_answering_the_post_is_unconfirmed() {
         .respond_with(common::redirect("/d2l/login"))
         .mount(&server)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/d2l/login"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("login"))
-        .mount(&server)
-        .await;
     let dir = tempfile::tempdir().unwrap();
     let file = local_file(dir.path(), "verslag.pdf");
     let c = client(&server, dir.path());
@@ -594,6 +589,50 @@ async fn a_login_page_answering_the_post_is_unconfirmed() {
         "{e}"
     );
     assert_eq!(posts(&server).await.len(), 1);
+    // the redirect after the POST is not followed
+    assert_eq!(common::hits(&server, "/d2l/login").await, 0);
+}
+
+#[tokio::test]
+async fn a_redirect_after_the_post_is_not_followed_to_another_host() {
+    let server = MockServer::start().await;
+    let elsewhere = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("elsewhere"))
+        .mount(&elsewhere)
+        .await;
+    enrolled(&server).await;
+    folders_with(&server, |_| {}).await;
+    submissions(&server, 100, "x").await;
+    answer(&server, "/d2l/lp/auth/xsrf-tokens", "xsrf_tokens.json").await;
+    Mock::given(method("POST"))
+        .and(path(mine_at()))
+        .respond_with(common::redirect(&format!("{}/landing", elsewhere.uri())))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf");
+    let c = client(&server, dir.path());
+    let plan = c
+        .plan_submit("202642", FOLDER, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let e = c.submit(&plan).await.unwrap().result.unwrap_err();
+    assert!(
+        matches!(&e, BsError::Unconfirmed(m) if m.contains("bs_assignments") && m.contains("HTTP 302")),
+        "{e}"
+    );
+    assert_eq!(posts(&server).await.len(), 1);
+    assert!(
+        elsewhere
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "the other host got a request"
+    );
 }
 
 #[tokio::test]
