@@ -360,3 +360,40 @@ async fn the_feed_and_the_schedule_take_their_period() {
         .unwrap();
     assert_eq!(week.week, "Week 49");
 }
+
+#[tokio::test]
+async fn a_next_page_link_off_ans_is_not_followed() {
+    let server = MockServer::start().await;
+    let first = fixture("assignments.html", &server.uri()).replace(
+        r#"<div data-js-pagy-load-more=""></div>"#,
+        r#"<div data-js-pagy-load-more=""><a href="https://evil.example/universities/178/courses/716245/assignments?page=2">Meer</a></div>"#,
+    );
+    page(&server, &format!("{COURSE}/assignments"), first).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = client(&server, dir.path())
+        .assignments(716245)
+        .await
+        .unwrap()
+        .result;
+    assert!(matches!(out, Err(AnsError::ForeignLink(_))));
+    assert_eq!(hits(&server, &format!("{COURSE}/assignments")).await, 1);
+}
+
+#[tokio::test]
+async fn a_pagination_loop_is_site_changed_not_refused() {
+    let server = MockServer::start().await;
+    let first = fixture("assignments.html", &server.uri()).replace(
+        r#"<div data-js-pagy-load-more=""></div>"#,
+        r#"<div data-js-pagy-load-more=""><a href="/universities/178/courses/716245/assignments?page=2">Meer</a></div>"#,
+    );
+    // every page links to a next page
+    page(&server, &format!("{COURSE}/assignments"), first).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = client(&server, dir.path())
+        .assignments(716245)
+        .await
+        .unwrap()
+        .result;
+    assert!(matches!(out, Err(AnsError::SiteChanged { .. })));
+    assert_eq!(hits(&server, &format!("{COURSE}/assignments")).await, 20);
+}

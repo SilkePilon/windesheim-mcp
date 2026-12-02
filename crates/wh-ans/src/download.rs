@@ -1,6 +1,9 @@
 //! Downloading a file (`/uploads/{id}/download`, which redirects to a signed object store URL) to a
-//! directory the caller chooses: streamed to disk, with a safe file name, never overwriting.
+//! directory the caller chooses. The body is streamed into a temporary file that is renamed to a
+//! safe name only when it is complete, so a failed or cancelled download leaves nothing behind and
+//! nothing is ever overwritten.
 
+use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,6 +17,8 @@ use crate::model::Downloaded;
 
 /// A large file over a slow connection: the client's 30 s default is far too short.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(3600);
+/// The longest wait for the next chunk: a stalled stream ends, which releases the session lock.
+pub(crate) const DOWNLOAD_IDLE: Duration = Duration::from_secs(60);
 const MAX_NAME_BYTES: usize = 180;
 
 /// `<state_dir>/downloads`, used when the caller names no directory.
@@ -22,25 +27,79 @@ pub fn default_dir(state_dir: &Path) -> PathBuf {
 }
 
 /// The file name from a `Content-Disposition` header: `filename*=UTF-8''…` (percent-encoded)
-/// wins over `filename="…"`.
+/// wins over `filename="…"`. A quoted value may contain `;` and escaped quotes.
 pub fn disposition_name(header: &str) -> Option<String> {
     let mut plain = None;
-    for part in header.split(';').map(str::trim) {
-        if let Some(v) = part.strip_prefix("filename*=") {
-            let encoded = v.split_once("''").map_or(v, |(_, rest)| rest);
-            if let Ok(name) = percent_encoding::percent_decode_str(encoded).decode_utf8() {
-                return Some(name.into_owned());
+    let mut encoded = None;
+    for (key, value) in disposition_params(header) {
+        if key == "filename*" {
+            let raw = value
+                .split_once("''")
+                .map_or(value.as_str(), |(_, rest)| rest);
+            if let Ok(name) = percent_encoding::percent_decode_str(raw).decode_utf8() {
+                encoded = Some(name.into_owned());
             }
-        } else if let Some(v) = part.strip_prefix("filename=") {
-            plain = Some(v.trim_matches('"').replace("\\\"", "\""));
+        } else if key == "filename" {
+            plain = Some(value);
         }
     }
-    plain.filter(|n| !n.is_empty())
+    encoded.or(plain).filter(|n| !n.is_empty())
+}
+
+/// The `key=value` parameters after the disposition type. Keys are lower-cased; a quoted value is
+/// unquoted and its escapes resolved.
+fn disposition_params(header: &str) -> Vec<(String, String)> {
+    split_unquoted(header)
+        .into_iter()
+        .skip(1)
+        .filter_map(|part| {
+            let (key, value) = part.split_once('=')?;
+            Some((key.trim().to_ascii_lowercase(), unquote(value.trim())))
+        })
+        .collect()
+}
+
+/// `s` split at each `;` that is outside double quotes.
+fn split_unquoted(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut start, mut quoted, mut escaped) = (0, false, false);
+    for (i, c) in s.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if quoted && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            quoted = !quoted;
+        } else if c == ';' && !quoted {
+            parts.push(&s[start..i]);
+            start = i + 1;
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+fn unquote(value: &str) -> String {
+    let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
+        return value.to_owned();
+    };
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// A name that is safe as a file name on every OS: the last path component, without control and
 /// reserved characters, not empty, not a reserved Windows device name, at most 180 bytes (the
-/// extension is kept).
+/// extension is kept, and the name never ends in a dot or a space).
 pub fn safe_file_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = last
@@ -59,12 +118,13 @@ pub fn safe_file_name(name: &str) -> String {
     if name.is_empty() {
         name = "download".to_owned();
     }
-    let stem = name.split('.').next().unwrap_or_default().to_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit());
-    if reserved {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_uppercase();
+    if is_device_name(&stem) {
         name.insert(0, '_');
     }
     if name.len() > MAX_NAME_BYTES {
@@ -76,14 +136,52 @@ pub fn safe_file_name(name: &str) -> String {
         while !base.is_char_boundary(cut) {
             cut -= 1;
         }
-        name = format!("{}{ext}", &base[..cut]);
+        let base = base[..cut].trim_end_matches(['.', ' ']);
+        name = format!("{base}{ext}");
     }
     name
 }
 
-/// `name`, or `name (1)`, `name (2)`, … before the extension: the first that does not exist yet,
-/// created atomically (`create_new`), so nothing is ever overwritten.
-async fn create_unique(dir: &Path, name: &str) -> std::io::Result<(tokio::fs::File, PathBuf)> {
+/// `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0`–`COM9` and `LPT0`–`LPT9`, also with the
+/// superscript digits ¹ ² ³. `stem` is the upper-cased part before the first dot.
+fn is_device_name(stem: &str) -> bool {
+    const NUMBERS: [&str; 13] = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³",
+    ];
+    matches!(stem, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ["COM", "LPT"]
+            .iter()
+            .any(|p| stem.strip_prefix(p).is_some_and(|n| NUMBERS.contains(&n)))
+}
+
+/// A random number for a temporary name (no extra dependency).
+fn random_u64() -> u64 {
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+}
+
+/// A new temporary file in `dir` for the download of `name`: `.<name>.part-<random>`, mode 0600.
+async fn create_part(dir: &Path, name: &str) -> std::io::Result<(tokio::fs::File, PathBuf)> {
+    for _ in 0..100 {
+        let part = dir.join(format!(".{name}.part-{:016x}", random_u64()));
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        match options.open(&part).await {
+            Ok(file) => return Ok((file, part)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("no free temporary file name"))
+}
+
+/// Give the finished `part` the name `name` in `dir`, or `name (1)`, `name (2)`, … before the
+/// extension: the first name that no file has. A hard link fails with `AlreadyExists` instead of
+/// replacing a file, so nothing is ever overwritten.
+fn publish(part: &Path, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name, ""),
@@ -94,13 +192,8 @@ async fn create_unique(dir: &Path, name: &str) -> std::io::Result<(tokio::fs::Fi
         } else {
             dir.join(format!("{stem} ({n}){ext}"))
         };
-        match tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-            .await
-        {
-            Ok(file) => return Ok((file, candidate)),
+        match std::fs::hard_link(part, &candidate) {
+            Ok(()) => return Ok(candidate),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
@@ -110,12 +203,27 @@ async fn create_unique(dir: &Path, name: &str) -> std::io::Result<(tokio::fs::Fi
     )))
 }
 
+/// Removes the temporary file when dropped: after an error, and when the download future is
+/// dropped (cancelled). A published file has already been linked under its own name.
+struct Partial(PathBuf);
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 impl<S: SecretStore + 'static> AnsClient<S> {
     /// Download upload `upload_id` (from `ans_result`'s uploads or files) into `dir` (created
-    /// when missing). The file gets Ans' own name, made safe, with ` (1)`… when it exists.
+    /// when missing; the returned path is absolute). The file gets Ans' own name, made safe, with
+    /// ` (1)`… when it exists.
     pub async fn download(&self, upload_id: u64, dir: &Path) -> Outcome<Downloaded> {
+        let idle = self.download_idle;
         self.read(move |site| async move {
-            let url = ans_url(&site, &format!("/uploads/{upload_id}/download"))?;
+            let url = match ans_url(&site, &format!("/uploads/{upload_id}/download")) {
+                Ok(url) => url,
+                Err(e) => return Ok(Err(e)),
+            };
             let mut resp = site
                 .http
                 .client()
@@ -166,17 +274,29 @@ impl<S: SecretStore + 'static> AnsClient<S> {
             if let Err(e) = tokio::fs::create_dir_all(dir).await {
                 return Ok(Err(io(e)));
             }
-            let (mut file, path) = match create_unique(dir, &file_name).await {
+            let dir = match tokio::fs::canonicalize(dir).await {
+                Ok(dir) => dir,
+                Err(e) => return Ok(Err(io(e))),
+            };
+            let (mut file, part) = match create_part(&dir, &file_name).await {
                 Ok(created) => created,
                 Err(e) => return Ok(Err(io(e))),
             };
+            let partial = Partial(part);
             let mut size = 0u64;
             let copied: Result<(), Result<SessionError, AnsError>> = async {
-                while let Some(chunk) = resp
-                    .chunk()
-                    .await
-                    .map_err(|e| Ok(SessionError::Http(HttpError::from(e))))?
-                {
+                loop {
+                    let chunk = match tokio::time::timeout(idle, resp.chunk()).await {
+                        Err(_) => {
+                            return Err(Err(AnsError::Io(format!(
+                                "{file_name}: no data for {idle:?}; the download was stopped"
+                            ))));
+                        }
+                        Ok(chunk) => {
+                            chunk.map_err(|e| Ok(SessionError::Http(HttpError::from(e))))?
+                        }
+                    };
+                    let Some(chunk) = chunk else { break };
                     file.write_all(&chunk).await.map_err(|e| Err(io(e)))?;
                     size += chunk.len() as u64;
                 }
@@ -185,12 +305,17 @@ impl<S: SecretStore + 'static> AnsClient<S> {
             .await;
             if let Err(e) = copied {
                 drop(file);
-                let _ = tokio::fs::remove_file(&path).await;
                 return match e {
                     Ok(session) => Err(session),
                     Err(ans) => Ok(Err(ans)),
                 };
             }
+            drop(file);
+            let path = match publish(&partial.0, &dir, &file_name) {
+                Ok(path) => path,
+                Err(e) => return Ok(Err(io(e))),
+            };
+            drop(partial);
             let file_name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -226,6 +351,20 @@ mod tests {
         );
         assert_eq!(disposition_name("inline"), None);
         assert_eq!(disposition_name(r#"attachment; filename="""#), None);
+        // a quoted `;` and an escaped quote do not end the parameter
+        assert_eq!(
+            disposition_name(r#"attachment; filename="a;b.pdf""#).as_deref(),
+            Some("a;b.pdf")
+        );
+        assert_eq!(
+            disposition_name(r#"attachment; filename="say \"hi\"; x.txt""#).as_deref(),
+            Some(r#"say "hi"; x.txt"#)
+        );
+        assert_eq!(
+            disposition_name(r#"attachment; filename="x.pdf"; FILENAME*=UTF-8''a%3Bb.pdf"#)
+                .as_deref(),
+            Some("a;b.pdf")
+        );
     }
 
     #[test]
@@ -249,18 +388,38 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn unique_names_never_overwrite() {
+    #[test]
+    fn reserved_names_after_a_space_or_as_device_names() {
+        assert_eq!(safe_file_name("CON .txt"), "_CON .txt");
+        assert_eq!(safe_file_name("CONIN$"), "_CONIN$");
+        assert_eq!(safe_file_name("conout$.log"), "_conout$.log");
+        assert_eq!(safe_file_name("COM\u{b9}.txt"), "_COM\u{b9}.txt");
+        assert_eq!(safe_file_name("lpt\u{b3}"), "_lpt\u{b3}");
+        assert_eq!(safe_file_name("LPT9.doc"), "_LPT9.doc");
+        assert_eq!(safe_file_name("COM10.txt"), "COM10.txt");
+    }
+
+    #[test]
+    fn trailing_dots_and_spaces_go_after_truncation() {
+        // the cut would leave "… " before ".pdf": that space is removed
+        let name = format!("{} b.pdf", "a".repeat(175));
+        assert_eq!(safe_file_name(&name), format!("{}.pdf", "a".repeat(175)));
+    }
+
+    #[test]
+    fn publish_never_overwrites() {
         let dir = tempfile::tempdir().unwrap();
-        let (_, a) = create_unique(dir.path(), "x.pdf").await.unwrap();
-        let (_, b) = create_unique(dir.path(), "x.pdf").await.unwrap();
-        let (_, c) = create_unique(dir.path(), "x.pdf").await.unwrap();
-        let (_, d) = create_unique(dir.path(), "noext").await.unwrap();
-        let (_, e) = create_unique(dir.path(), "noext").await.unwrap();
-        let names: Vec<String> = [a, b, c, d, e]
+        let mut names = Vec::new();
+        for (i, name) in ["x.pdf", "x.pdf", "x.pdf", "noext", "noext"]
             .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
+            .enumerate()
+        {
+            let part = dir.path().join(format!(".part-{i}"));
+            std::fs::write(&part, b"data").unwrap();
+            let path = publish(&part, dir.path(), name).unwrap();
+            std::fs::remove_file(&part).unwrap();
+            names.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
         assert_eq!(
             names,
             ["x.pdf", "x (1).pdf", "x (2).pdf", "noext", "noext (1)"]

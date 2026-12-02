@@ -4,12 +4,15 @@
 //! session cookie is saved after each call.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use url::Url;
 use wh_auth::PageDump;
-use wh_http::{HttpError, Page, safe_url};
+use wh_auth::sites::same_site;
+use wh_http::{Page, safe_url};
 use wh_session::{Renewal, SecretStore, SessionError, SessionManager, Site, Source};
 
+use crate::download::DOWNLOAD_IDLE;
 use crate::error::{AnsError, ParseError};
 use crate::model::{
     Assignment, AssignmentResult, Course, QuestionResult, ResultDetail, ResultPage, ResultState,
@@ -50,12 +53,16 @@ macro_rules! ans_try {
 
 pub struct AnsClient<S: SecretStore + 'static> {
     manager: Arc<SessionManager<S>>,
+    /// The longest wait for the next chunk of a download ([`DOWNLOAD_IDLE`] unless a test
+    /// shortens it).
+    pub(crate) download_idle: Duration,
 }
 
 impl<S: SecretStore + 'static> Clone for AnsClient<S> {
     fn clone(&self) -> Self {
         Self {
             manager: self.manager.clone(),
+            download_idle: self.download_idle,
         }
     }
 }
@@ -69,21 +76,27 @@ pub(crate) async fn get_url(site: &Site, url: &Url) -> Step<Page> {
 
 /// [`get_url`] for a path (with query) on Ans.
 pub(crate) async fn get(site: &Site, path: &str) -> Step<Page> {
-    let url = ans_url(site, path)?;
+    let url = ans_try!(ans_url(site, path));
     get_url(site, &url).await
 }
 
-pub(crate) fn ans_url(site: &Site, path: &str) -> Result<Url, SessionError> {
-    site.endpoints()
-        .ans
-        .join(path)
-        .map_err(|e| SessionError::Http(HttpError::Url(e)))
+/// `path` (relative, or a link Ans gave) on Ans. A link to another origin is not followed.
+pub(crate) fn ans_url(site: &Site, path: &str) -> Result<Url, AnsError> {
+    let ans = &site.endpoints().ans;
+    match ans.join(path) {
+        Ok(url) if url.scheme() == ans.scheme() && same_site(&url, ans) => Ok(url),
+        _ => Err(AnsError::ForeignLink(path.to_owned())),
+    }
 }
 
-/// Signed out → `SignedOut`; 2xx → the page; 404 → `NotFound`; else `Upstream`.
+/// Signed out → `SignedOut`; a page that is not on Ans → `ForeignLink`; 2xx → the page; 404 →
+/// `NotFound`; else `Upstream`.
 pub(crate) fn checked(site: &Site, page: Page) -> Step<Page> {
     if site.signed_out(&page) {
         return Err(SessionError::SignedOut);
+    }
+    if !same_site(&page.url, &site.endpoints().ans) {
+        return Ok(Err(AnsError::ForeignLink(safe_url(&page.url))));
     }
     Ok(match page.status {
         200..=299 => Ok(page),
@@ -97,11 +110,20 @@ pub(crate) fn checked(site: &Site, page: Page) -> Step<Page> {
 
 impl<S: SecretStore + 'static> AnsClient<S> {
     pub fn new(manager: Arc<SessionManager<S>>) -> Self {
-        Self { manager }
+        Self {
+            manager,
+            download_idle: DOWNLOAD_IDLE,
+        }
     }
 
     pub fn manager(&self) -> &SessionManager<S> {
         &self.manager
+    }
+
+    /// The longest wait for the next chunk of a download before it is stopped (default 60 s).
+    pub fn with_download_idle(mut self, idle: Duration) -> Self {
+        self.download_idle = idle;
+        self
     }
 
     /// Run `f` with [`SessionManager::with_session`] (reads).
@@ -166,9 +188,12 @@ impl<S: SecretStore + 'static> AnsClient<S> {
                     None => return Ok(Ok(all)),
                 }
             }
-            Ok(Err(AnsError::Refused(format!(
-                "course {course_id} has more than {MAX_PAGES} pages of assignments"
-            ))))
+            Ok(Err(AnsError::SiteChanged {
+                page: "assignments",
+                detail: format!("more than {MAX_PAGES} pages, a next-page loop?"),
+                url: format!("/universities/{UNIVERSITY}/courses/{course_id}/assignments"),
+                dump: None,
+            }))
         })
         .await
     }
@@ -177,9 +202,9 @@ impl<S: SecretStore + 'static> AnsClient<S> {
     /// (`month` from [`ResultsFeed::older`], e.g. `2026-11-26`).
     pub async fn results_feed(&self, month: Option<&str>) -> Outcome<ResultsFeed> {
         self.read(move |site| async move {
-            let mut url = ans_url(&site, "/my/results")?;
+            let mut url = ans_try!(ans_url(&site, "/my/results"));
             if let Some(month) = month {
-                url = ans_url(&site, "/my/results.turbo_stream")?;
+                url = ans_try!(ans_url(&site, "/my/results.turbo_stream"));
                 url.query_pairs_mut().append_pair("month", month);
             }
             let page = ans_try!(get_url(&site, &url).await?);
@@ -191,7 +216,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
     /// The planning of the week around `date` (`2026-12-08`; default: this week).
     pub async fn schedule(&self, date: Option<&str>) -> Outcome<Schedule> {
         self.read(move |site| async move {
-            let mut url = ans_url(&site, "/my/schedule")?;
+            let mut url = ans_try!(ans_url(&site, "/my/schedule"));
             if let Some(date) = date {
                 url.query_pairs_mut().append_pair("date", date);
             }

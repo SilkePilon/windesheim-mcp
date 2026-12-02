@@ -23,6 +23,7 @@ thiserror.workspace = true
 [dev-dependencies]
 wiremock.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["net"] }
 
 [lints]
 workspace = true

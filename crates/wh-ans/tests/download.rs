@@ -2,7 +2,12 @@
 
 mod common;
 
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
 use common::{client, redirect};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wh_ans::AnsError;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -110,4 +115,133 @@ async fn a_missing_upload_is_not_found_and_creates_nothing() {
         .unwrap_err();
     assert!(matches!(err, AnsError::NotFound(_)), "{err}");
     assert_eq!(std::fs::read_dir(target.path()).unwrap().count(), 0);
+}
+
+/// How the raw object-store server treats a download: the body stops after 10 of 1000 bytes
+/// and the connection closes, or it stays open without more data.
+#[derive(Clone, Copy)]
+enum Body {
+    Truncated,
+    Stalled,
+}
+
+/// A raw HTTP server (wiremock cannot stream a body slowly). Every request gets the head of a
+/// 1000-byte file and the first 10 bytes of it.
+async fn raw_server(body: Body) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut seen = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => seen.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\n\
+                            Content-Length: 1000\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&[b'x'; 10]).await;
+                match body {
+                    Body::Truncated => {
+                        let _ = sock.shutdown().await;
+                    }
+                    Body::Stalled => tokio::time::sleep(Duration::from_secs(120)).await,
+                }
+            });
+        }
+    });
+    addr
+}
+
+/// Ans answers the download request with a redirect to the raw server.
+async fn ans_redirects_to_raw(server: &MockServer, addr: SocketAddr) {
+    Mock::given(method("GET"))
+        .and(path("/uploads/30000001/download"))
+        .respond_with(redirect(&format!("http://{addr}/file.pdf")))
+        .mount(server)
+        .await;
+}
+
+fn entries(dir: &Path) -> usize {
+    std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0)
+}
+
+#[tokio::test]
+async fn a_truncated_body_leaves_no_file() {
+    let addr = raw_server(Body::Truncated).await;
+    let server = MockServer::start().await;
+    ans_redirects_to_raw(&server, addr).await;
+    let state = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let out = client(&server, state.path())
+        .download(30000001, target.path())
+        .await;
+    assert!(out.ok().and_then(|a| a.result.ok()).is_none());
+    assert_eq!(entries(target.path()), 0);
+}
+
+#[tokio::test]
+async fn a_stalled_stream_ends_after_the_idle_timeout_and_leaves_no_file() {
+    let addr = raw_server(Body::Stalled).await;
+    let server = MockServer::start().await;
+    ans_redirects_to_raw(&server, addr).await;
+    let state = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let c = client(&server, state.path()).with_download_idle(Duration::from_millis(300));
+    let out = tokio::time::timeout(Duration::from_secs(10), c.download(30000001, target.path()))
+        .await
+        .expect("the stalled download returns, which releases the session lock");
+    assert!(out.ok().and_then(|a| a.result.ok()).is_none());
+    assert_eq!(entries(target.path()), 0);
+}
+
+#[tokio::test]
+async fn a_cancelled_download_leaves_no_file() {
+    let addr = raw_server(Body::Stalled).await;
+    let server = MockServer::start().await;
+    ans_redirects_to_raw(&server, addr).await;
+    let state = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let c = client(&server, state.path());
+    let dir = target.path().to_owned();
+    let task = tokio::spawn(async move { c.download(30000001, &dir).await });
+    // the partial file exists while the body is still awaited
+    let started = Instant::now();
+    while entries(target.path()) == 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "no partial file"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    task.abort();
+    let _ = task.await;
+    assert_eq!(entries(target.path()), 0);
+}
+
+#[tokio::test]
+async fn a_relative_directory_gives_an_absolute_path() {
+    let server = MockServer::start().await;
+    file(&server, None).await;
+    let state = tempfile::tempdir().unwrap();
+    let c = client(&server, state.path());
+    let rel = format!("relative-download-test-{}", std::process::id());
+    let d = c
+        .download(30000001, Path::new(&rel))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let got = PathBuf::from(&d.path);
+    let ok = got.is_absolute() && got.exists();
+    let _ = std::fs::remove_dir_all(&rel);
+    assert!(ok, "{}", d.path);
+    assert_eq!(got.file_name().unwrap(), "werkstuk-voorbeeld.pdf");
 }

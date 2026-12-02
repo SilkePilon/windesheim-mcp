@@ -43,6 +43,9 @@ pub enum AnsError {
     /// A write request went through, but the page afterwards does not show its effect.
     #[error("{0}")]
     Unconfirmed(String),
+    /// A link (or a page's address) that is not on Ans: it is not followed.
+    #[error("Ans linked to {0}, which is not an address on Ans; not followed")]
+    ForeignLink(String),
     #[error("{0}")]
     Io(String),
 }
