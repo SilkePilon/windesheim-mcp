@@ -19,10 +19,38 @@ pub fn words(s: &str) -> String {
     out
 }
 
-/// Two items name the same thing: the same moment (to the minute) and one title, as whole words,
-/// within the other (at least 4 characters). Items of one source are never merged.
+/// Words that say nothing about which course is meant.
+const COMMON: [&str; 8] = ["van", "het", "der", "den", "and", "the", "voor", "met"];
+
+/// The words of a course name that can tell courses apart: at least 3 characters, not only
+/// digits (years like `26/27`), not a common word.
+fn course_words(course: &str) -> Vec<String> {
+    words(course)
+        .split_whitespace()
+        .filter(|w| w.chars().count() >= 3)
+        .filter(|w| !w.chars().all(|c| c.is_ascii_digit()))
+        .filter(|w| !COMMON.contains(w))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Two items may be about one course: either has no course, or their course names (which Ans and
+/// Brightspace write differently) share a telling word.
+pub fn courses_fit(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let wb = course_words(b);
+            course_words(a).iter().any(|w| wb.contains(w))
+        }
+        _ => true,
+    }
+}
+
+/// Two items name the same thing: the same moment (to the minute), courses that fit, and one
+/// title, as whole words, within the other (at least 4 characters). Items of one source are
+/// never merged.
 pub fn same(a: &Item, b: &Item) -> bool {
-    if a.source == b.source {
+    if a.source == b.source || !courses_fit(a.course.as_deref(), b.course.as_deref()) {
         return false;
     }
     let (Some(ta), Some(tb)) = (a.at_unix, b.at_unix) else {
@@ -51,19 +79,25 @@ fn rank(item: &Item) -> (u8, crate::item::Origin) {
 }
 
 /// Sorted by moment (items without one last), then source and title; an item that another
-/// source also lists is merged into one, with the other's reference in `also`.
+/// source also lists is merged into one, with the other's reference in `also`. A kept item takes
+/// at most one item of each other source.
 pub fn merged(mut items: Vec<Item>) -> Vec<Item> {
     items.sort_by_key(rank);
-    let mut out: Vec<Item> = Vec::new();
+    let mut out: Vec<(Item, Vec<crate::item::Origin>)> = Vec::new();
     for item in items {
-        match out.iter_mut().find(|kept| same(kept, &item)) {
-            Some(kept) => {
+        match out
+            .iter_mut()
+            .find(|(kept, taken)| !taken.contains(&item.source) && same(kept, &item))
+        {
+            Some((kept, taken)) => {
+                taken.push(item.source);
                 kept.also.push(item.reference);
                 kept.also.extend(item.also);
             }
-            None => out.push(item),
+            None => out.push((item, Vec::new())),
         }
     }
+    let mut out: Vec<Item> = out.into_iter().map(|(i, _)| i).collect();
     out.sort_by(|a, b| {
         (a.at_unix.is_none(), a.at_unix, a.source, &a.title).cmp(&(
             b.at_unix.is_none(),
@@ -89,8 +123,24 @@ pub fn feed_assignment(f: &wh_ans::FeedEntry, list: &[wh_ans::Assignment]) -> Op
     }
 }
 
+/// The numbers a dropbox link names as a folder: the value of `db=`, the path segment after
+/// `folders`, and every path segment that is a number (exact numbers, so `db=12` is not `123`).
+fn folder_ids(link: &str) -> Vec<u64> {
+    let (path, query) = link.split_once('?').unwrap_or((link, ""));
+    let mut ids: Vec<u64> = query
+        .split(['&', '#'])
+        .filter_map(|p| p.strip_prefix("db="))
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    ids.extend(
+        path.split(['/', '#'])
+            .filter_map(|segment| segment.parse::<u64>().ok()),
+    );
+    ids
+}
+
 /// Brightspace calendar events that belong to a listed dropbox folder (the folder's own due-date
-/// event links to the folder): left out, the folder stays.
+/// event links to the folder, in the same course): left out, the folder stays.
 pub fn without_folder_events(
     events: Vec<wh_brightspace::Event>,
     folders: &[wh_brightspace::Assignment],
@@ -102,13 +152,13 @@ pub fn without_folder_events(
                 return true;
             };
             let link = link.to_lowercase();
-            !(link.contains("dropbox")
-                && folders.iter().any(|f| {
-                    Some(f.course_id) == e.course_id
-                        && (link.contains(&format!("db={}", f.id))
-                            || link.contains(&format!("/folders/{}", f.id))
-                            || link.contains(&format!("/{}/", f.id)))
-                }))
+            if !link.contains("dropbox") {
+                return true;
+            }
+            let ids = folder_ids(&link);
+            !folders
+                .iter()
+                .any(|f| Some(f.course_id) == e.course_id && ids.contains(&f.id))
         })
         .collect()
 }
@@ -172,6 +222,98 @@ mod tests {
         );
         assert_eq!(out[0].also, vec!["brightspace:Inleverpunt DP18 IP plan"]);
         assert!(out[3].at_unix.is_none());
+    }
+
+    fn in_course(mut i: Item, course: &str) -> Item {
+        i.course = Some(course.into());
+        i
+    }
+
+    #[test]
+    fn the_same_title_in_two_unrelated_courses_is_not_merged() {
+        let t = Some(1_797_000_000);
+        let ans = in_course(
+            item(Origin::Ans, Kind::Assignment, "Week 3 opdracht", t),
+            "Software Ontwikkeling 1",
+        );
+        let event = in_course(
+            item(Origin::Brightspace, Kind::Event, "Week 3 opdracht", t),
+            "Basisconcepten ICT 1 (26/27)",
+        );
+        assert!(!same(&ans, &event));
+        assert_eq!(merged(vec![ans, event]).len(), 2);
+        // Ans and Brightspace name one course differently, but with a word in common
+        let ans = in_course(
+            item(Origin::Ans, Kind::Assignment, "DP18 - IP Plan", t),
+            "TN ICT Propedeuse BC1 september  26/27",
+        );
+        let event = in_course(
+            item(Origin::Brightspace, Kind::Event, "DP18 IP Plan", t),
+            "Basisconcepten ICT 1 (26/27)",
+        );
+        assert!(same(&ans, &event));
+    }
+
+    #[test]
+    fn an_item_takes_at_most_one_item_of_each_other_source() {
+        let t = Some(1_797_000_000);
+        let ans = item(Origin::Ans, Kind::Assignment, "DP18 IP Plan", t);
+        let a = item(Origin::Brightspace, Kind::Event, "DP18 IP Plan", t);
+        let b = item(
+            Origin::Brightspace,
+            Kind::Event,
+            "Inleverpunt DP18 IP Plan",
+            t,
+        );
+        let out = merged(vec![b, a, ans]);
+        assert_eq!(out.len(), 2, "{out:#?}");
+        let kept = out.iter().find(|i| i.source == Origin::Ans).unwrap();
+        assert_eq!(kept.also.len(), 1);
+    }
+
+    fn event(id: u64, course: u64, link: &str) -> wh_brightspace::Event {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "title": "E", "course_id": course, "course": "C", "starts_at": null,
+            "ends_at": null, "all_day": false, "location": null, "description": null,
+            "link": link, "url": null
+        }))
+        .unwrap()
+    }
+
+    fn folder(id: u64, course: u64) -> wh_brightspace::Assignment {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "course_id": course, "course": "C", "name": "F", "instructions": null,
+            "due_at": null, "available_from": null, "available_until": null, "phase": "open",
+            "past_due": false, "submitted_late": false, "note": null, "submission_type": "file",
+            "group": false, "rule": null, "out_of": null, "attachments": [], "links": [],
+            "state": "not_submitted", "submissions": [], "feedback": null
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_folder_event_is_matched_by_the_exact_folder_id() {
+        let link = "/d2l/lms/dropbox/user/folder_submit_files.d2l?db=123&ou=202642";
+        let events = vec![event(1, 202642, link)];
+        assert_eq!(
+            without_folder_events(events.clone(), &[folder(12, 202642)]).len(),
+            1
+        );
+        assert_eq!(
+            without_folder_events(events.clone(), &[folder(1234, 202642)]).len(),
+            1
+        );
+        assert!(without_folder_events(events.clone(), &[folder(123, 202642)]).is_empty());
+        // another course's folder of that id is not this event's
+        assert_eq!(without_folder_events(events, &[folder(123, 7)]).len(), 1);
+        let path = "/d2l/le/dropbox/202642/folders/123/view";
+        assert!(
+            without_folder_events(vec![event(2, 202642, path)], &[folder(123, 202642)]).is_empty()
+        );
+        assert_eq!(
+            without_folder_events(vec![event(2, 202642, path)], &[folder(23, 202642)]).len(),
+            1
+        );
     }
 
     #[test]

@@ -122,6 +122,43 @@ pub(crate) fn day(s: Option<&str>, name: &str) -> Result<Option<i64>, String> {
     }
 }
 
+/// The days of a `deadlines` call and the Unix times they span.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Window {
+    pub from_day: String,
+    pub to_day: String,
+    /// Local midnight at the start of the first day.
+    pub start: i64,
+    /// Local midnight after the last day (not included).
+    pub end: i64,
+}
+
+/// `from`..=`to` (local dates; default: today and the next 13 days) seen from `now`.
+pub(crate) fn window(now: i64, from: Option<&str>, to: Option<&str>) -> Result<Window, String> {
+    let today = clock::amsterdam_local(now);
+    let first =
+        day(from, "from")?.unwrap_or_else(|| clock::day_number(&today[..10]).unwrap_or_default());
+    let last = day(to, "to")?.unwrap_or(first + DEADLINE_DAYS - 1);
+    if last < first {
+        return Err("`to` is before `from`".into());
+    }
+    if last - first + 1 > DEADLINE_MAX_DAYS {
+        return Err(format!("at most {DEADLINE_MAX_DAYS} days per call"));
+    }
+    let (Some(start), Some(end)) = (
+        clock::local_midnight(first),
+        clock::local_midnight(last + 1),
+    ) else {
+        return Err("the date range is out of range".into());
+    };
+    Ok(Window {
+        from_day: date(first),
+        to_day: date(last),
+        start,
+        end,
+    })
+}
+
 fn date(d: i64) -> String {
     let (y, m, dd) = clock::civil(d);
     format!("{y:04}-{m:02}-{dd:02}")
@@ -210,24 +247,13 @@ impl<S: SecretStore + 'static> Core<S> {
         from: Option<&str>,
         to: Option<&str>,
     ) -> Result<Deadlines, String> {
-        let today = clock::amsterdam_local(self.now());
-        let first = day(from, "from")?
-            .unwrap_or_else(|| clock::day_number(&today[..10]).unwrap_or_default());
-        let last = day(to, "to")?.unwrap_or(first + DEADLINE_DAYS - 1);
-        if last < first {
-            return Err("`to` is before `from`".into());
-        }
-        if last - first + 1 > DEADLINE_MAX_DAYS {
-            return Err(format!("at most {DEADLINE_MAX_DAYS} days per call"));
-        }
-        let (Some(start), Some(end)) = (
-            clock::local_midnight(first),
-            clock::local_midnight(last + 1),
-        ) else {
-            return Err("the date range is out of range".into());
-        };
+        let Window {
+            from_day,
+            to_day,
+            start,
+            end,
+        } = window(self.now(), from, to)?;
         let within = |i: &Item| i.at_unix.is_some_and(|t| t >= start && t < end);
-        let (from_day, to_day) = (date(first), date(last));
         let mut runs = Vec::new();
         let mut items = Vec::new();
         if let Some(list) = self.ans_assignments(&mut runs).await {
@@ -453,5 +479,50 @@ impl<S: SecretStore + 'static> Core<S> {
             first_look,
             gathered: Gathered { items, runs, notes },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(local: &str) -> i64 {
+        clock::unix_from_local(local).unwrap()
+    }
+
+    fn inside(w: &Window, local: &str) -> bool {
+        let t = at(local);
+        t >= w.start && t < w.end
+    }
+
+    #[test]
+    fn the_last_day_counts_to_its_last_minute_and_not_a_minute_more() {
+        let w = window(1_796_200_200, Some("2026-12-02"), Some("2026-12-15")).unwrap();
+        assert_eq!(
+            (w.from_day.as_str(), w.to_day.as_str()),
+            ("2026-12-02", "2026-12-15")
+        );
+        assert!(inside(&w, "2026-12-02T00:00"));
+        assert!(!inside(&w, "2026-12-01T23:59"));
+        assert!(inside(&w, "2026-12-15T23:59"));
+        assert!(!inside(&w, "2026-12-16T00:00"));
+        // the default: today and the next 13 days
+        assert_eq!(window(1_796_200_200, None, None).unwrap(), w);
+    }
+
+    #[test]
+    fn days_with_a_clock_change_are_whole_days() {
+        // summer time starts on 2027-03-28 (02:00 → 03:00): a 23-hour day
+        let w = window(1_796_200_200, Some("2027-03-28"), Some("2027-03-28")).unwrap();
+        assert_eq!(w.end - w.start, 23 * 3600);
+        assert!(inside(&w, "2027-03-28T23:59"));
+        assert!(!inside(&w, "2027-03-29T00:00"));
+        // winter time starts on 2026-10-25 (03:00 → 02:00): a 25-hour day
+        let w = window(1_796_200_200, Some("2026-10-25"), Some("2026-10-25")).unwrap();
+        assert_eq!(w.end - w.start, 25 * 3600);
+        assert!(inside(&w, "2026-10-25T00:00"));
+        assert!(inside(&w, "2026-10-25T23:59"));
+        assert!(!inside(&w, "2026-10-26T00:00"));
+        assert!(!inside(&w, "2026-10-24T23:59"));
     }
 }

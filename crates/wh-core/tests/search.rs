@@ -185,3 +185,28 @@ async fn a_failed_rebuild_is_not_tried_again_for_five_minutes() {
     assert!(requests(&server).await > before);
     assert!(s.runs.iter().any(|r| r.source == Origin::Ans));
 }
+
+#[tokio::test]
+async fn the_mijn_index_does_not_ask_for_personal_messages() {
+    let server = MockServer::start().await;
+    mijn(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = core(&server, dir.path())
+        .search("voorbeeldnieuws", Some(&[Origin::Mijn]))
+        .await
+        .unwrap();
+    assert_eq!(s.total, 2);
+    let asked: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert!(
+        !asked
+            .iter()
+            .any(|b| b.contains("query Messages") || b.contains("query Me {")),
+        "{asked:?}"
+    );
+}
