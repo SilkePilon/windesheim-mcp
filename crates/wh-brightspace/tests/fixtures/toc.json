@@ -1,0 +1,504 @@
+{
+ "Modules": [
+  {
+   "IsHidden": false,
+   "SortOrder": -987,
+   "StartDateTime": null,
+   "EndDateTime": null,
+   "IsLocked": false,
+   "PacingStartDate": null,
+   "PacingEndDate": null,
+   "DefaultPath": "/content/enforced/202642-V.ICTBC1_2627/",
+   "ModuleId": 1698523,
+   "Title": "September 26/27",
+   "Modules": [
+    {
+     "IsHidden": false,
+     "SortOrder": -986,
+     "StartDateTime": null,
+     "EndDateTime": null,
+     "IsLocked": false,
+     "PacingStartDate": null,
+     "PacingEndDate": null,
+     "DefaultPath": "/content/enforced/202642-V.ICTBC1_2627/",
+     "ModuleId": 1698531,
+     "Title": "💡 Algemeen",
+     "Modules": [],
+     "Topics": [
+      {
+       "IsExempt": false,
+       "IsHidden": false,
+       "SortOrder": -935,
+       "StartDateTime": null,
+       "EndDateTime": null,
+       "IsLocked": false,
+       "IsBroken": false,
+       "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-853177",
+       "CompletionType": 2,
+       "TopicId": 1698579,
+       "Identifier": "1698579",
+       "TypeIdentifier": "File",
+       "Title": "Casusbeschrijving algemeen",
+       "Bookmarked": false,
+       "Unread": false,
+       "Url": "/content/enforced/202642-V.ICTBC1_2627/Untitled.html",
+       "ToolId": null,
+       "ToolItemId": null,
+       "ActivityType": 1,
+       "GradeItemId": null,
+       "LastModifiedDate": "2026-08-27T12:19:45.500Z",
+       "Description": {
+        "Text": "",
+        "Html": ""
+       }
+      },
+      {
+       "IsExempt": false,
+       "IsHidden": false,
+       "SortOrder": -931,
+       "StartDateTime": null,
+       "EndDateTime": null,
+       "IsLocked": false,
+       "IsBroken": false,
+       "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-851612",
+       "CompletionType": 2,
+       "TopicId": 1698538,
+       "Identifier": "1698538",
+       "TypeIdentifier": "File",
+       "Title": "Gebruik van AI in de opleiding",
+       "Bookmarked": false,
+       "Unread": false,
+       "Url": "/content/enforced/202642-V.ICTBC1_2627/Opleidingsdocument AIAS.html",
+       "ToolId": null,
+       "ToolItemId": null,
+       "ActivityType": 1,
+       "GradeItemId": null,
+       "LastModifiedDate": "2026-01-26T12:27:44.610Z",
+       "Description": {
+        "Text": "",
+        "Html": ""
+       }
+      },
+      {
+       "IsExempt": false,
+       "IsHidden": false,
+       "SortOrder": -929,
+       "StartDateTime": null,
+       "EndDateTime": null,
+       "IsLocked": false,
+       "IsBroken": false,
+       "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-851613",
+       "CompletionType": 2,
+       "TopicId": 1698539,
+       "Identifier": "1698539",
+       "TypeIdentifier": "File",
+       "Title": "Authenticiteitsverklaringen",
+       "Bookmarked": false,
+       "Unread": false,
+       "Url": "/content/enforced/202642-V.ICTBC1_2627/Authenticiteitsverklaringen.docx",
+       "ToolId": null,
+       "ToolItemId": null,
+       "ActivityType": 1,
+       "GradeItemId": null,
+       "LastModifiedDate": "2026-01-26T12:27:44.640Z",
+       "Description": {
+        "Text": "",
+        "Html": ""
+       }
+      },
+      {
+       "IsExempt": false,
+       "IsHidden": false,
+       "SortOrder": -927,
+       "StartDateTime": null,
+       "EndDateTime": null,
+       "IsLocked": false,
+       "IsBroken": false,
+       "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-851614",
+       "CompletionType": 2,
+       "TopicId": 1698540,
+       "Identifier": "1698540",
+       "TypeIdentifier": "File",
+       "Title": "ICT Richtlijn rapporten en verslagen",
+       "Bookmarked": false,
+       "Unread": false,
+       "Url": "/content/enforced/202642-V.ICTBC1_2627/ICT Richtlijn rapporten en verslagen v1.1pdf.pdf",
+       "ToolId": null,
+       "ToolItemId": null,
+       "ActivityType": 1,
+       "GradeItemId": null,
+       "LastModifiedDate": "2026-01-26T12:27:44.670Z",
+       "Description": {
+        "Text": "",
+        "Html": ""
+       }
+      }
+     ],
+     "LastModifiedDate": "2026-08-27T12:21:15.790Z",
+     "Description": {
+      "Text": "",
+      "Html": ""
+     }
+    },
+    {
+     "IsHidden": false,
+     "SortOrder": 8436,
+     "StartDateTime": null,
+     "EndDateTime": null,
+     "IsLocked": false,
+     "PacingStartDate": null,
+     "PacingEndDate": null,
+     "DefaultPath": "/content/enforced/202642-V.ICTBC1_2627/",
+     "ModuleId": 1698536,
+     "Title": "📩 Infrastructuur (IN)",
+     "Modules": [
+      {
+       "IsHidden": false,
+       "SortOrder": 8545,
+       "StartDateTime": null,
+       "EndDateTime": null,
+       "IsLocked": false,
+       "PacingStartDate": null,
+       "PacingEndDate": null,
+       "DefaultPath": "/content/enforced/202642-V.ICTBC1_2627/",
+       "ModuleId": 1698568,
+       "Title": "Casusinformatie",
+       "Modules": [],
+       "Topics": [
+        {
+         "IsExempt": false,
+         "IsHidden": false,
+         "SortOrder": 8564,
+         "StartDateTime": null,
+         "EndDateTime": null,
+         "IsLocked": false,
+         "IsBroken": false,
+         "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-974588",
+         "CompletionType": 2,
+         "TopicId": 1773629,
+         "Identifier": "1773629",
+         "TypeIdentifier": "File",
+         "Title": "Layer3 Ontwerp (bestaande situatie)",
+         "Bookmarked": false,
+         "Unread": false,
+         "Url": "/content/enforced/202642-V.ICTBC1_2627/Layer3 Ontwerp (bestaande situatie) - Copy (1).pdf",
+         "ToolId": null,
+         "ToolItemId": null,
+         "ActivityType": 1,
+         "GradeItemId": null,
+         "LastModifiedDate": "2026-10-05T06:19:10.950Z",
+         "Description": {
+          "Text": "",
+          "Html": ""
+         }
+        },
+        {
+         "IsExempt": false,
+         "IsHidden": false,
+         "SortOrder": 8568,
+         "StartDateTime": null,
+         "EndDateTime": null,
+         "IsLocked": false,
+         "IsBroken": false,
+         "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-974590",
+         "CompletionType": 2,
+         "TopicId": 1773631,
+         "Identifier": "1773631",
+         "TypeIdentifier": "File",
+         "Title": "Simulatie netwerk (bestaande situatie)",
+         "Bookmarked": false,
+         "Unread": false,
+         "Url": "/content/enforced/202642-V.ICTBC1_2627/Simulatie netwerp (bestaande situatie) - Copy.pkt",
+         "ToolId": null,
+         "ToolItemId": null,
+         "ActivityType": 1,
+         "GradeItemId": null,
+         "LastModifiedDate": "2026-11-16T12:21:21.037Z",
+         "Description": {
+          "Text": "",
+          "Html": ""
+         }
+        }
+       ],
+       "LastModifiedDate": "2026-11-16T12:21:39.087Z",
+       "Description": {
+        "Text": "",
+        "Html": ""
+       }
+      },
+      {
+       "IsHidden": false,
+       "SortOrder": 9277,
+       "StartDateTime": null,
+       "EndDateTime": null,
+       "IsLocked": false,
+       "PacingStartDate": null,
+       "PacingEndDate": null,
+       "DefaultPath": "/content/enforced/202642-V.ICTBC1_2627/",
+       "ModuleId": 1698570,
+       "Title": "Week 2",
+       "Modules": [
+        {
+         "IsHidden": false,
+         "SortOrder": 9352,
+         "StartDateTime": null,
+         "EndDateTime": null,
+         "IsLocked": false,
+         "PacingStartDate": null,
+         "PacingEndDate": null,
+         "DefaultPath": "/content/enforced/202642-V.ICTBC1_2627/",
+         "ModuleId": 1698711,
+         "Title": "Datapunten",
+         "Modules": [],
+         "Topics": [
+          {
+           "IsExempt": false,
+           "IsHidden": false,
+           "SortOrder": 9353,
+           "StartDateTime": null,
+           "EndDateTime": null,
+           "IsLocked": false,
+           "IsBroken": false,
+           "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-851813",
+           "CompletionType": 2,
+           "TopicId": 1698986,
+           "Identifier": "1698986",
+           "TypeIdentifier": "Link",
+           "Title": "Inleverpunt datapunt 17 Layer 3 ontwerp",
+           "Bookmarked": false,
+           "Unread": true,
+           "Url": "https://ans.app/universities/178/courses/716245/assignments/1947973/uploads",
+           "ToolId": null,
+           "ToolItemId": null,
+           "ActivityType": 2,
+           "GradeItemId": null,
+           "LastModifiedDate": "2026-11-17T15:01:50.527Z",
+           "Description": {
+            "Text": "",
+            "Html": ""
+           }
+          },
+          {
+           "IsExempt": false,
+           "IsHidden": false,
+           "SortOrder": 9355,
+           "StartDateTime": null,
+           "EndDateTime": null,
+           "IsLocked": false,
+           "IsBroken": false,
+           "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-974594",
+           "CompletionType": 2,
+           "TopicId": 1773635,
+           "Identifier": "1773635",
+           "TypeIdentifier": "File",
+           "Title": "Datapunt 18 IP-plan - Opdracht",
+           "Bookmarked": false,
+           "Unread": false,
+           "Url": "/content/enforced/202642-V.ICTBC1_2627/IP-plan - Opdracht - Copy.pdf",
+           "ToolId": null,
+           "ToolItemId": null,
+           "ActivityType": 1,
+           "GradeItemId": null,
+           "LastModifiedDate": "2026-10-05T06:30:46.080Z",
+           "Description": {
+            "Text": "",
+            "Html": ""
+           }
+          }
+         ],
+         "LastModifiedDate": "2026-01-26T12:27:51.640Z",
+         "Description": {
+          "Text": "",
+          "Html": ""
+         }
+        }
+       ],
+       "Topics": [
+        {
+         "IsExempt": false,
+         "IsHidden": false,
+         "SortOrder": 9278,
+         "StartDateTime": null,
+         "EndDateTime": null,
+         "IsLocked": false,
+         "IsBroken": false,
+         "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-851818",
+         "CompletionType": 2,
+         "TopicId": 1698700,
+         "Identifier": "1698700",
+         "TypeIdentifier": "File",
+         "Title": "Infrastructuur 2.1A",
+         "Bookmarked": false,
+         "Unread": true,
+         "Url": "/content/enforced/202642-V.ICTBC1_2627/Infrastructuur 2.1A - Copy.pdf",
+         "ToolId": null,
+         "ToolItemId": null,
+         "ActivityType": 1,
+         "GradeItemId": null,
+         "LastModifiedDate": "2026-01-26T12:27:51.437Z",
+         "Description": {
+          "Text": "",
+          "Html": ""
+         }
+        },
+        {
+         "IsExempt": false,
+         "IsHidden": false,
+         "SortOrder": 9280,
+         "StartDateTime": null,
+         "EndDateTime": null,
+         "IsLocked": false,
+         "IsBroken": false,
+         "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-851819",
+         "CompletionType": 2,
+         "TopicId": 1698701,
+         "Identifier": "1698701",
+         "TypeIdentifier": "File",
+         "Title": "Infrastructuur 2.1B",
+         "Bookmarked": false,
+         "Unread": true,
+         "Url": "/content/enforced/202642-V.ICTBC1_2627/Infrastructuur 2.1B - Copy.pdf",
+         "ToolId": null,
+         "ToolItemId": null,
+         "ActivityType": 1,
+         "GradeItemId": null,
+         "LastModifiedDate": "2026-01-26T12:27:51.460Z",
+         "Description": {
+          "Text": "",
+          "Html": ""
+         }
+        },
+        {
+         "IsExempt": false,
+         "IsHidden": false,
+         "SortOrder": 9282,
+         "StartDateTime": null,
+         "EndDateTime": null,
+         "IsLocked": false,
+         "IsBroken": false,
+         "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-851820",
+         "CompletionType": 2,
+         "TopicId": 1698702,
+         "Identifier": "1698702",
+         "TypeIdentifier": "File",
+         "Title": "Oefening 2.1 OSI en TCPIP",
+         "Bookmarked": false,
+         "Unread": true,
+         "Url": "/content/enforced/202642-V.ICTBC1_2627/Oefening 2.1 OSI en TCPIP.pdf",
+         "ToolId": null,
+         "ToolItemId": null,
+         "ActivityType": 1,
+         "GradeItemId": null,
+         "LastModifiedDate": "2026-01-26T12:27:51.477Z",
+         "Description": {
+          "Text": "",
+          "Html": ""
+         }
+        },
+        {
+         "IsExempt": false,
+         "IsHidden": false,
+         "SortOrder": 9284,
+         "StartDateTime": null,
+         "EndDateTime": null,
+         "IsLocked": false,
+         "IsBroken": false,
+         "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-851821",
+         "CompletionType": 2,
+         "TopicId": 1698703,
+         "Identifier": "1698703",
+         "TypeIdentifier": "File",
+         "Title": "Infrastructuur 2.2A",
+         "Bookmarked": false,
+         "Unread": false,
+         "Url": "/content/enforced/202642-V.ICTBC1_2627/Infrastructuur 2.2A.pdf",
+         "ToolId": null,
+         "ToolItemId": null,
+         "ActivityType": 1,
+         "GradeItemId": null,
+         "LastModifiedDate": "2026-01-26T12:27:51.497Z",
+         "Description": {
+          "Text": "",
+          "Html": ""
+         }
+        }
+       ],
+       "LastModifiedDate": "2026-11-23T12:06:16.117Z",
+       "Description": {
+        "Text": "",
+        "Html": ""
+       }
+      }
+     ],
+     "Topics": [
+      {
+       "IsExempt": false,
+       "IsHidden": false,
+       "SortOrder": 8487,
+       "StartDateTime": null,
+       "EndDateTime": null,
+       "IsLocked": false,
+       "IsBroken": false,
+       "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-997340",
+       "CompletionType": 2,
+       "TopicId": 1807586,
+       "Identifier": "1807586",
+       "TypeIdentifier": "File",
+       "Title": "Reader Infrastructuur BC1 - 1.0",
+       "Bookmarked": false,
+       "Unread": false,
+       "Url": "/content/enforced/202642-V.ICTBC1_2627/Reader Infrastructuur BC1 - 1.0.pdf",
+       "ToolId": null,
+       "ToolItemId": null,
+       "ActivityType": 1,
+       "GradeItemId": null,
+       "LastModifiedDate": "2026-11-15T13:15:20.823Z",
+       "Description": {
+        "Text": "",
+        "Html": ""
+       }
+      },
+      {
+       "IsExempt": false,
+       "IsHidden": false,
+       "SortOrder": 8491,
+       "StartDateTime": null,
+       "EndDateTime": null,
+       "IsLocked": false,
+       "IsBroken": false,
+       "ActivityId": "https://ids.brightspace.com/activities/contenttopic/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-983559",
+       "CompletionType": 2,
+       "TopicId": 1786036,
+       "Identifier": "1786036",
+       "TypeIdentifier": "File",
+       "Title": "Datapunten overzicht",
+       "Bookmarked": false,
+       "Unread": false,
+       "Url": "/content/enforced/202642-V.ICTBC1_2627/Datapunten overzicht.html",
+       "ToolId": null,
+       "ToolItemId": null,
+       "ActivityType": 1,
+       "GradeItemId": null,
+       "LastModifiedDate": "2026-11-12T09:03:04.377Z",
+       "Description": {
+        "Text": "",
+        "Html": ""
+       }
+      }
+     ],
+     "LastModifiedDate": "2026-11-13T12:25:23.650Z",
+     "Description": {
+      "Text": "",
+      "Html": ""
+     }
+    }
+   ],
+   "Topics": [],
+   "LastModifiedDate": "2026-10-07T14:35:55.850Z",
+   "Description": {
+    "Text": "",
+    "Html": ""
+   }
+  }
+ ]
+}

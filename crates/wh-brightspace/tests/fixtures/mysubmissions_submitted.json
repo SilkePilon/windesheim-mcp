@@ -1,0 +1,37 @@
+[
+ {
+  "Entity": {
+   "DisplayName": "Test Student",
+   "EntityId": 1000001,
+   "EntityType": "User",
+   "Active": true
+  },
+  "Status": 1,
+  "Feedback": null,
+  "Submissions": [
+   {
+    "Id": 2000001,
+    "SubmittedBy": {
+     "Identifier": "1000001",
+     "DisplayName": "Test Student"
+    },
+    "SubmissionDate": "2026-09-08T18:00:00.000Z",
+    "Comment": {
+     "Text": "",
+     "Html": ""
+    },
+    "Files": [
+     {
+      "IsRead": true,
+      "IsFlagged": false,
+      "IsDeleted": false,
+      "FileId": 3000001,
+      "FileName": "werkstuk-voorbeeld.pdf",
+      "Size": 12345
+     }
+    ]
+   }
+  ],
+  "CompletionDate": "2026-09-08T18:00:00.000Z"
+ }
+]

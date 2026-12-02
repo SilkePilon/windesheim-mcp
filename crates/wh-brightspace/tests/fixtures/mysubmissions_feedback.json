@@ -1,0 +1,51 @@
+[
+ {
+  "Entity": {
+   "DisplayName": "Test Student",
+   "EntityId": 1000001,
+   "EntityType": "User",
+   "Active": true
+  },
+  "Status": 3,
+  "Feedback": {
+   "Files": [
+    {
+     "FileId": 3000003,
+     "FileName": "feedback-voorbeeld.docx",
+     "Size": 34567
+    }
+   ],
+   "Links": [],
+   "Score": null,
+   "Feedback": null,
+   "RubricAssessments": [],
+   "IsGraded": true,
+   "GradedSymbol": null
+  },
+  "Submissions": [
+   {
+    "Id": 2000002,
+    "SubmittedBy": {
+     "Identifier": "1000001",
+     "DisplayName": "Test Student"
+    },
+    "SubmissionDate": "2026-10-30T14:00:00.000Z",
+    "Comment": {
+     "Text": "",
+     "Html": ""
+    },
+    "Files": [
+     {
+      "IsRead": true,
+      "IsFlagged": false,
+      "IsDeleted": false,
+      "FileId": 3000002,
+      "FileName": "zelfevaluatie-voorbeeld.docx",
+      "Size": 23456
+     }
+    ]
+   }
+  ],
+  "CompletionDate": "2026-10-30T14:00:00.000Z"
+ }
+]

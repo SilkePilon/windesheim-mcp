@@ -1,0 +1,89 @@
+{
+ "PagingInfo": {
+  "Bookmark": "232373",
+  "HasMoreItems": false
+ },
+ "Items": [
+  {
+   "OrgUnit": {
+    "Id": 6606,
+    "Type": {
+     "Id": 1,
+     "Code": "Organization",
+     "Name": "Organization"
+    },
+    "Name": "Windesheim University of Applied Sciences",
+    "Code": "WU",
+    "HomeUrl": "https://leren.windesheim.nl/d2l/home/6606",
+    "ImageUrl": "https://leren.windesheim.nl/d2l/api/lp/1.9/courses/6606/image"
+   },
+   "Access": {
+    "IsActive": true,
+    "StartDate": null,
+    "EndDate": null,
+    "CanAccess": true,
+    "ClasslistRoleName": "Student",
+    "LISRoles": [
+     "urn:lti:instrole:ims/lis/Student",
+     "urn:lti:instrole:ims/lis/Learner"
+    ],
+    "LastAccessed": "2026-12-01T10:00:00.000Z"
+   },
+   "PinDate": null
+  },
+  {
+   "OrgUnit": {
+    "Id": 202642,
+    "Type": {
+     "Id": 3,
+     "Code": "Course Offering",
+     "Name": "Course Offering"
+    },
+    "Name": "Basisconcepten ICT 1 (26/27)",
+    "Code": "V.ICTBC1_2627",
+    "HomeUrl": "https://leren.windesheim.nl/d2l/home/202642",
+    "ImageUrl": "https://leren.windesheim.nl/d2l/api/lp/1.9/courses/202642/image"
+   },
+   "Access": {
+    "IsActive": true,
+    "StartDate": null,
+    "EndDate": null,
+    "CanAccess": true,
+    "ClasslistRoleName": "Student",
+    "LISRoles": [
+     "urn:lti:instrole:ims/lis/Student",
+     "urn:lti:instrole:ims/lis/Learner"
+    ],
+    "LastAccessed": "2026-12-01T10:00:00.000Z"
+   },
+   "PinDate": null
+  },
+  {
+   "OrgUnit": {
+    "Id": 232373,
+    "Type": {
+     "Id": 4,
+     "Code": "Group",
+     "Name": "Group"
+    },
+    "Name": "ICTBC1x",
+    "Code": "OWG_ICTBC1x",
+    "HomeUrl": "https://leren.windesheim.nl/d2l/home/232373",
+    "ImageUrl": null
+   },
+   "Access": {
+    "IsActive": true,
+    "StartDate": null,
+    "EndDate": null,
+    "CanAccess": true,
+    "ClasslistRoleName": "Student",
+    "LISRoles": [
+     "urn:lti:instrole:ims/lis/Student",
+     "urn:lti:instrole:ims/lis/Learner"
+    ],
+    "LastAccessed": null
+   },
+   "PinDate": null
+  }
+ ]
+}

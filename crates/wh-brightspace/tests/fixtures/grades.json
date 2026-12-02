@@ -1,0 +1,42 @@
+[
+ {
+  "PointsNumerator": 7.5,
+  "PointsDenominator": 10,
+  "WeightedNumerator": null,
+  "WeightedDenominator": null,
+  "GradeObjectIdentifier": "500001",
+  "GradeObjectName": "Kennistoets Infrastructuur",
+  "GradeObjectType": 1,
+  "GradeObjectTypeName": "Numeric",
+  "DisplayedGrade": "7,5 / 10",
+  "Comments": {
+   "Text": "Synthetische opmerking bij dit cijfer.",
+   "Html": "<p>Synthetische opmerking bij dit cijfer.</p>"
+  },
+  "PrivateComments": {
+   "Text": "",
+   "Html": ""
+  },
+  "LastModified": "2026-11-20T10:00:00.000Z",
+  "LastModifiedBy": "900001",
+  "ReleasedDate": "2026-11-21T08:00:00.000Z"
+ },
+ {
+  "GradeObjectIdentifier": "500002",
+  "GradeObjectName": "Reflectieverslag",
+  "GradeObjectType": 4,
+  "GradeObjectTypeName": "Text",
+  "DisplayedGrade": "Op niveau",
+  "Comments": {
+   "Text": "",
+   "Html": ""
+  },
+  "PrivateComments": {
+   "Text": "",
+   "Html": ""
+  },
+  "LastModified": null,
+  "LastModifiedBy": null,
+  "ReleasedDate": null
+ }
+]

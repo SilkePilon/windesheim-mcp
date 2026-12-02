@@ -1,0 +1,56 @@
+[
+ {
+  "Id": 600001,
+  "IsHidden": false,
+  "Attachments": [
+   {
+    "FileId": 3800001,
+    "FileName": "rooster-voorbeeld.pdf",
+    "FileSize": 45678
+   }
+  ],
+  "Title": "Synthetische mededeling met bijlage",
+  "Body": {
+   "Text": "Synthetische tekst van een mededeling.",
+   "Html": "<p>Synthetische tekst van een <strong>mededeling</strong>.</p>"
+  },
+  "CreatedBy": 900001,
+  "CreatedDate": "2026-11-30T08:00:00.000Z",
+  "LastModifiedBy": null,
+  "LastModifiedDate": null,
+  "StartDate": "2026-11-30T08:00:00.000Z",
+  "EndDate": null,
+  "IsGlobal": false,
+  "IsPublished": true,
+  "ShowOnlyInCourseOfferings": false,
+  "IsAuthorInfoShown": true,
+  "IsPinned": true,
+  "PinnedDate": "2026-11-30T08:00:00.000Z",
+  "IsStartDateShown": true,
+  "SortOrder": 0
+ },
+ {
+  "Id": 600002,
+  "IsHidden": false,
+  "Attachments": [],
+  "Title": "Oudere synthetische mededeling",
+  "Body": {
+   "Text": "Nog een synthetische tekst.",
+   "Html": "<p>Nog een synthetische tekst.</p>"
+  },
+  "CreatedBy": 900001,
+  "CreatedDate": "2026-11-02T08:00:00.000Z",
+  "LastModifiedBy": null,
+  "LastModifiedDate": null,
+  "StartDate": "2026-11-02T08:00:00.000Z",
+  "EndDate": null,
+  "IsGlobal": false,
+  "IsPublished": true,
+  "ShowOnlyInCourseOfferings": false,
+  "IsAuthorInfoShown": false,
+  "IsPinned": false,
+  "PinnedDate": null,
+  "IsStartDateShown": true,
+  "SortOrder": 1
+ }
+]

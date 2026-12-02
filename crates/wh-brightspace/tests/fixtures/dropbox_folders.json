@@ -1,0 +1,156 @@
+[
+ {
+  "Id": 179670,
+  "CategoryId": null,
+  "Name": "Opdracht 1 Autobiografie",
+  "CustomInstructions": {
+   "Text": "Synthetische instructie bij deze opdracht.",
+   "Html": "<p>Synthetische instructie bij deze opdracht.</p>"
+  },
+  "Attachments": [],
+  "TotalFiles": -1,
+  "UnreadFiles": -1,
+  "FlaggedFiles": -1,
+  "TotalUsers": -1,
+  "TotalUsersWithSubmissions": -1,
+  "TotalUsersWithFeedback": -1,
+  "Availability": null,
+  "IsHidden": false,
+  "Assessment": {
+   "ScoreDenominator": null,
+   "Rubrics": []
+  },
+  "DropboxType": 2,
+  "GroupTypeId": null,
+  "DueDate": null,
+  "DisplayInCalendar": false,
+  "NotificationEmail": null,
+  "LinkAttachments": [],
+  "ActivityId": "https://ids.brightspace.com/activities/dropbox/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-770346",
+  "IsAnonymous": false,
+  "SubmissionType": 0,
+  "CompletionType": 0,
+  "AllowableFileType": 0,
+  "CustomAllowableFileTypes": null,
+  "GradeItemId": null,
+  "AllowOnlyUsersWithSpecialAccess": null,
+  "SubmissionsRule": 2
+ },
+ {
+  "Id": 179672,
+  "CategoryId": null,
+  "Name": "Zelfevaluatieformulier medium stake (in DOCX formaat)",
+  "CustomInstructions": {
+   "Text": "Synthetische instructie bij deze opdracht.",
+   "Html": "<p>Synthetische instructie bij deze opdracht.</p>"
+  },
+  "Attachments": [],
+  "TotalFiles": -1,
+  "UnreadFiles": -1,
+  "FlaggedFiles": -1,
+  "TotalUsers": -1,
+  "TotalUsersWithSubmissions": -1,
+  "TotalUsersWithFeedback": -1,
+  "Availability": null,
+  "IsHidden": false,
+  "Assessment": {
+   "ScoreDenominator": null,
+   "Rubrics": []
+  },
+  "DropboxType": 2,
+  "GroupTypeId": null,
+  "DueDate": "2026-10-30T16:00:00.000Z",
+  "DisplayInCalendar": false,
+  "NotificationEmail": null,
+  "LinkAttachments": [],
+  "ActivityId": "https://ids.brightspace.com/activities/dropbox/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-812556",
+  "IsAnonymous": false,
+  "SubmissionType": 0,
+  "CompletionType": 0,
+  "AllowableFileType": 0,
+  "CustomAllowableFileTypes": null,
+  "GradeItemId": null,
+  "AllowOnlyUsersWithSpecialAccess": null,
+  "SubmissionsRule": 2
+ },
+ {
+  "Id": 179673,
+  "CategoryId": null,
+  "Name": "Insturen - boter-kaas-en-eieren",
+  "CustomInstructions": {
+   "Text": "Synthetische instructie bij deze opdracht.",
+   "Html": "<p>Synthetische instructie bij deze opdracht.</p>"
+  },
+  "Attachments": [],
+  "TotalFiles": -1,
+  "UnreadFiles": -1,
+  "FlaggedFiles": -1,
+  "TotalUsers": -1,
+  "TotalUsersWithSubmissions": -1,
+  "TotalUsersWithFeedback": -1,
+  "Availability": null,
+  "IsHidden": false,
+  "Assessment": {
+   "ScoreDenominator": null,
+   "Rubrics": []
+  },
+  "DropboxType": 2,
+  "GroupTypeId": null,
+  "DueDate": null,
+  "DisplayInCalendar": false,
+  "NotificationEmail": null,
+  "LinkAttachments": [],
+  "ActivityId": "https://ids.brightspace.com/activities/dropbox/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-817222",
+  "IsAnonymous": false,
+  "SubmissionType": 0,
+  "CompletionType": 0,
+  "AllowableFileType": 0,
+  "CustomAllowableFileTypes": null,
+  "GradeItemId": null,
+  "AllowOnlyUsersWithSpecialAccess": null,
+  "SubmissionsRule": 2
+ },
+ {
+  "Id": 179674,
+  "CategoryId": null,
+  "Name": "Layer3 Ontwerp (bestaande situatie)",
+  "CustomInstructions": {
+   "Text": "Synthetische instructie bij deze opdracht.",
+   "Html": "<p>Synthetische instructie bij deze opdracht.</p>"
+  },
+  "Attachments": [
+   {
+    "FileId": 3900001,
+    "FileName": "voorbeeld-bijlage.drawio",
+    "Size": 53919
+   }
+  ],
+  "TotalFiles": -1,
+  "UnreadFiles": -1,
+  "FlaggedFiles": -1,
+  "TotalUsers": -1,
+  "TotalUsersWithSubmissions": -1,
+  "TotalUsersWithFeedback": -1,
+  "Availability": null,
+  "IsHidden": false,
+  "Assessment": {
+   "ScoreDenominator": null,
+   "Rubrics": []
+  },
+  "DropboxType": 2,
+  "GroupTypeId": null,
+  "DueDate": null,
+  "DisplayInCalendar": false,
+  "NotificationEmail": null,
+  "LinkAttachments": [],
+  "ActivityId": "https://ids.brightspace.com/activities/dropbox/8094EC27-8BA9-4359-93EE-D0E7C055A1CC-825748",
+  "IsAnonymous": false,
+  "SubmissionType": 0,
+  "CompletionType": 0,
+  "AllowableFileType": 0,
+  "CustomAllowableFileTypes": null,
+  "GradeItemId": null,
+  "AllowOnlyUsersWithSpecialAccess": null,
+  "SubmissionsRule": 2
+ }
+]
