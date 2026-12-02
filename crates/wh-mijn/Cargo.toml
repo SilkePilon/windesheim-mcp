@@ -1,0 +1,28 @@
+[package]
+name = "wh-mijn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+live = []
+
+[dependencies]
+wh-http.workspace = true
+wh-session.workspace = true
+url.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+wh-auth.workspace = true
+wiremock.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

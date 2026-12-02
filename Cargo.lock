@@ -3421,6 +3421,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "wh-mijn"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+ "wh-auth",
+ "wh-http",
+ "wh-session",
+ "wiremock",
+]
+
+[[package]]
 name = "wh-session"
 version = "2.0.0-alpha.1"
 dependencies = [

@@ -23,6 +23,8 @@ pub struct Endpoints {
     pub entra: Url,
     pub tenant: String,
     pub mijn: EntraClient,
+    /// mijn.windesheim.nl's GraphQL API (`/api/graphql` on its own host).
+    pub mijn_api: Url,
 }
 
 fn url(s: &str) -> Url {
@@ -44,6 +46,7 @@ impl Default for Endpoints {
                 scope: "api://65c5ba5a-cc2d-4778-bdbe-5ea6c96383b2/Studenten_Role_Test openid profile offline_access".into(),
                 origin: Some("https://mijn.windesheim.nl".into()),
             },
+            mijn_api: url("https://graph-windesheim.azurewebsites.net/api/graphql"),
         }
     }
 }
@@ -65,6 +68,7 @@ impl Endpoints {
                 scope: "api://client/scope offline_access".into(),
                 origin: Some(base.as_str().trim_end_matches('/').to_owned()),
             },
+            mijn_api: join("/api/graphql"),
         }
     }
 
@@ -116,5 +120,18 @@ mod tests {
         );
         assert!(is_adfs(&url("https://sts.windesheim.nl/adfs/ls/?x")));
         assert!(!is_adfs(&url("https://ans.app/adfsx")));
+    }
+
+    #[test]
+    fn the_mijn_api_is_on_its_own_host_and_on_the_mock_base() {
+        assert_eq!(
+            Endpoints::default().mijn_api.as_str(),
+            "https://graph-windesheim.azurewebsites.net/api/graphql"
+        );
+        let base = url("http://127.0.0.1:9/");
+        assert_eq!(
+            Endpoints::for_base(&base).mijn_api.as_str(),
+            "http://127.0.0.1:9/api/graphql"
+        );
     }
 }
