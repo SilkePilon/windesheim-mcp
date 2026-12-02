@@ -29,6 +29,7 @@ schemars.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+dunce.workspace = true
 wiremock.workspace = true
 tempfile.workspace = true
 url.workspace = true

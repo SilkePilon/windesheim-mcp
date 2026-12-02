@@ -3321,6 +3321,7 @@ dependencies = [
 name = "wh-ans"
 version = "2.0.0-alpha.1"
 dependencies = [
+ "dunce",
  "mime_guess",
  "percent-encoding",
  "rand",
@@ -3406,6 +3407,7 @@ name = "wh-http"
 version = "2.0.0-alpha.1"
 dependencies = [
  "cookie_store",
+ "dunce",
  "percent-encoding",
  "reqwest",
  "reqwest_cookie_store",

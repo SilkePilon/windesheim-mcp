@@ -300,7 +300,8 @@ pub async fn save_body(
 ) -> Result<Saved, SaveError> {
     let io = |e: std::io::Error| SaveError::Io(format!("{}: {e}", dir.display()));
     tokio::fs::create_dir_all(dir).await.map_err(io)?;
-    let dir = tokio::fs::canonicalize(dir).await.map_err(io)?;
+    // dunce: a plain `C:\…` path on Windows instead of `\\?\C:\…` (same path elsewhere)
+    let dir = dunce::simplified(&tokio::fs::canonicalize(dir).await.map_err(io)?).to_path_buf();
     let (mut file, partial) = create_part(&dir, file_name).map_err(io)?;
     let mut size = 0u64;
     loop {
@@ -561,7 +562,7 @@ fn file_id(_: &std::fs::Metadata) -> Option<String> {
 
 /// The file `path` leads to now (symlinks resolved).
 pub fn local_file(path: &Path) -> Result<LocalFile, FileProblem> {
-    let abs = std::fs::canonicalize(path)
+    let abs = dunce::canonicalize(path)
         .map_err(|e| FileProblem::Refused(format!("cannot read {}: {e}", path.display())))?;
     let meta = std::fs::metadata(&abs)
         .map_err(|e| FileProblem::Refused(format!("cannot read {}: {e}", abs.display())))?;

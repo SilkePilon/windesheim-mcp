@@ -4,7 +4,7 @@
 mod common;
 
 use common::{ans, brightspace, core, core_at, fixed_now, mijn, requests};
-use wh_core::search::{FILE, INDEX_SECS};
+use wh_core::search::INDEX_SECS;
 use wh_core::{DocKind, Origin};
 use wiremock::MockServer;
 
@@ -56,7 +56,7 @@ async fn the_index_is_built_once_and_finds_files_folders_and_assignments() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(dir.path().join(FILE))
+        let mode = std::fs::metadata(dir.path().join(wh_core::search::FILE))
             .unwrap()
             .permissions()
             .mode();

@@ -16,6 +16,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util"] }
 tokio-util.workspace = true
 percent-encoding.workspace = true
+dunce.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

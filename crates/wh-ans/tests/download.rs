@@ -56,6 +56,8 @@ async fn a_file_is_streamed_to_the_directory_with_its_own_name() {
     assert_eq!(d.file_name, "werkstuk-voorbeeld.pdf");
     assert_eq!(d.size_bytes, BODY.len() as u64);
     assert_eq!(d.content_type.as_deref(), Some("application/pdf"));
+    // the saved path has symlinks resolved (macOS: /var is /private/var)
+    let dir = dunce::canonicalize(&dir).unwrap();
     assert_eq!(d.path, dir.join("werkstuk-voorbeeld.pdf").to_string_lossy());
     assert_eq!(std::fs::read(&d.path).unwrap(), BODY);
 
@@ -94,7 +96,7 @@ async fn without_a_disposition_the_url_names_the_file_and_unsafe_names_are_clean
         .result
         .unwrap();
     assert_eq!(d.file_name, "evil_.sh");
-    assert!(std::path::Path::new(&d.path).starts_with(target.path()));
+    assert!(std::path::Path::new(&d.path).starts_with(dunce::canonicalize(target.path()).unwrap()));
 }
 
 #[tokio::test]
