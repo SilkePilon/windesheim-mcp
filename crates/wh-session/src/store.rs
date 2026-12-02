@@ -390,10 +390,18 @@ mod tests {
         let a = SessionFile::new(dir.path());
         let b = SessionFile::new(dir.path());
         let guard = a.lock(Duration::from_secs(1)).await.unwrap();
-        assert!(matches!(
-            b.lock(Duration::from_millis(120)).await,
-            Err(SessionError::LockTimeout(_))
-        ));
+        let Err(e) = b.lock(Duration::from_millis(120)).await else {
+            panic!("the second lock was taken");
+        };
+        assert!(matches!(e, SessionError::LockTimeout(_)), "{e}");
+        // a long upload or download in this process holds the lock too
+        assert!(
+            e.to_string().starts_with(
+                "the session is busy (another request or a file transfer may be running); try \
+                 again shortly"
+            ),
+            "{e}"
+        );
         drop(guard);
         b.lock(Duration::from_millis(120)).await.unwrap();
     }

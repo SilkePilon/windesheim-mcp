@@ -44,8 +44,10 @@ pub enum SessionError {
         renewal: Renewal,
         source: Box<SessionError>,
     },
+    /// The session lock stayed taken (the field: the lock file): by another windesheim-mcp
+    /// process, or in this one by a call that holds it long (a large upload).
     #[error(
-        "the session is busy in another windesheim-mcp process; try again shortly (lock file: {0})"
+        "the session is busy (another request or a file transfer may be running); try again shortly"
     )]
     LockTimeout(String),
 }

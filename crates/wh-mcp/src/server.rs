@@ -81,7 +81,8 @@ pub struct ServerOptions {
     /// The default shows nothing (no code can be confirmed, so no test pops a real
     /// notification); `serve` sets [`Notifier::desktop`].
     pub confirm_notifier: Notifier,
-    /// The server's config directory: `ans_upload` refuses files in it, as in the state dir.
+    /// The server's config directory: `ans_upload` and `bs_submit` refuse files in it, as in the
+    /// state dir.
     pub config_dir: Option<PathBuf>,
 }
 
@@ -111,7 +112,7 @@ pub(crate) struct Inner {
     /// The Brightspace client on the same manager.
     pub(crate) bs: Result<BsClient<DynStore>, String>,
     pub(crate) opts: ServerOptions,
-    /// One-time confirmation codes of write previews (`ans_upload`, `ans_submit`).
+    /// One-time confirmation codes of write previews (`ans_upload`, `ans_submit`, `bs_submit`).
     pub(crate) confirms: ConfirmTokens,
     /// The current or last login job of this server.
     job: Mutex<Option<Arc<LoginJob>>>,

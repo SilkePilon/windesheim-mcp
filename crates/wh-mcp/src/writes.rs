@@ -1,6 +1,6 @@
 //! Source-neutral parts of every tool: a source client's answer as tool output, and the
 //! confirmed write (preview → the student's confirmation in a form or by a code on their screen →
-//! one write). The Ans tools use it now; Brightspace's writes will too.
+//! one write). Every write tool uses it (`ans_upload`, `ans_submit`, `bs_submit`).
 
 use std::future::Future;
 
