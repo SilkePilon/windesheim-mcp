@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+live = []
+
 [dependencies]
 wh-http.workspace = true
 wh-auth.workspace = true

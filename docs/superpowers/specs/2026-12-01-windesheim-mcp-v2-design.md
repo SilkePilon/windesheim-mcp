@@ -325,3 +325,24 @@ Each phase gets its own implementation plan.
   - mijn.windesheim: `schedule`, `latestTestResults`, `news`, `announcements`, `me` work. `testResultsOrw` and
     `studyPlan` give AUTHORIZATION errors for role `Student_WOS`: use the WOS queries (`studyProgressWOS`,
     `results`, `courseResults`, `testResults`) with the student's windesheimId (from `me`/`profile`).
+- Phase 2b plan (2026-12-02, Ans pages read with GET only, no writes): courses come from
+  `/universities/178/courses` (default: current school year; `?q[year]=` for another), links
+  `/routing/courses/{id}`. The assignment list shows kind, Ans' own status chip and dates, but no points
+  and no hand-in state; all 29 assignments of a course fit on one page (`?page=2` is empty).
+  `/routing/assignments/{id}` is the entry for one assignment: hand-in assignments open their uploads
+  page (also when graded; the result is the `Resultaat` tab), digital tests open `/results/{id}`
+  directly, tests reviewed only in Schoolyear open a `/schoolyear/…` page. `/my/results` answers
+  `Accept: */*` with a turbo stream. `/my/schedule` also lists review windows (until the end of the
+  school year), with exact start/end times in timer attributes. Teacher comments sit on the chosen
+  rubric level (`[data-cy=criteria-comment]`). `/uploads/{id}/download` redirects to a signed object
+  store URL with `Content-Disposition`.
+- Ans upload flow (from the uploads page and Ans' own Dropzone script; not yet run live): multipart
+  form post to the OpenStack Swift object store (`form[data-js-dropzone]`: hidden fields in order, then
+  `file` named `<upload time>/<name>`), then `POST /uploads` (form fields `upload[…]` from `data-params`
+  plus `bucket`, `file_name`, `key`, `file_size`, `file_content_type`, and `uuid`; headers
+  `X-CSRF-Token` from `<meta name=csrf-token>` and `X-Requested-With`). Submit = the page's
+  `…/results/{id}/ready` form with its own `authenticity_token`. Both are confirmed by reading the
+  page again. Write flows are tested against a mock server only; they are verified on the student's
+  first real use, always behind a confirmation.
+- CLI mirror for Ans (§6.4): read commands only (`ans courses|assignments|result|download`); uploads and
+  submits need the MCP confirmation step, so they have no CLI command for now.

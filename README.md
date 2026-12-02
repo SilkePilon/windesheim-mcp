@@ -3,8 +3,8 @@
 Rust rewrite of windesheim-mcp: a browser-free MCP server that gives AI agents access to your own Windesheim
 data on Ans, Brightspace and mijn.windesheim.nl.
 
-Status: phase 2a (login with every 2FA variant, session, CLI, MCP server with session tools). Not
-ready for use yet; the Python version is tagged `v1`.
+Status: phase 2b (login with every 2FA variant, session, CLI, MCP server with session and Ans
+tools). Not ready for use yet; the Python version is tagged `v1`.
 
 Design: [docs/superpowers/specs/2026-12-01-windesheim-mcp-v2-design.md](docs/superpowers/specs/2026-12-01-windesheim-mcp-v2-design.md)
 
@@ -25,7 +25,7 @@ Set `WINDESHEIM_DEBUG_LOGIN=1` to print one diagnostic line per login step (no s
 page is not recognised, a redacted copy is saved in the state dir under `debug/` and the error names
 the file.
 
-### Use it from an AI client (phase 2a: session tools only)
+### Use it from an AI client
 
 After `setup`, register the server with your client; it runs `windesheim-mcp serve` over stdio:
 
@@ -35,10 +35,29 @@ or in a JSON client config:
 
     { "mcpServers": { "windesheim": { "command": "windesheim-mcp", "args": ["serve"] } } }
 
-Tools: `login`, `login_wait`, `login_code`, `status`, `logout`.
+Tools: `login`, `login_wait`, `login_code`, `status`, `logout`; Ans: `ans_courses`,
+`ans_assignments`, `ans_result`, `ans_download`, and the confirmed writes `ans_upload` and
+`ans_submit` (the student confirms a summary in a form, or, without form support, reads a
+confirmation code from a desktop notification and gives it to the agent as `confirm_token`).
 
-### Live test
+### Ans from the command line
 
-Live test (needs a prior login): `cargo test -p wh-session --features live --test live -- --nocapture`
+    cargo run -p windesheim-mcp -- ans courses
+    cargo run -p windesheim-mcp -- ans assignments --status open
+    cargo run -p windesheim-mcp -- ans result 1947974 --json
+    cargo run -p windesheim-mcp -- ans download 30000001 --dir ~/Downloads
+
+`--json` prints the same JSON as the MCP tool. Uploading and submitting are MCP-only (they need the
+confirmation step).
+
+### Live tests
+
+Read-only, need a prior login:
+
+    cargo test -p wh-session --features live --test live -- --nocapture
+    cargo test -p wh-ans --features live --test live -- --nocapture
+
+No automated test ever sends a write request to Ans; uploads and submits are tested against
+a mock server only; they are verified on the student's first real use, always behind a confirmation.
 
 Unofficial student project. Not affiliated with or endorsed by Windesheim, Ans or D2L.
