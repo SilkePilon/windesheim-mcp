@@ -3424,6 +3424,7 @@ dependencies = [
 name = "wh-mcp"
 version = "2.0.0-alpha.1"
 dependencies = [
+ "dunce",
  "notify-rust",
  "rand",
  "rmcp",

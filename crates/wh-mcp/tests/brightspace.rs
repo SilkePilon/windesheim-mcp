@@ -685,6 +685,7 @@ async fn an_unconfirmed_submission_is_an_error_naming_bs_assignments() {
     client.cancel().await.unwrap();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_symlink_to_the_servers_own_files_is_refused() {
     let server = MockServer::start().await;

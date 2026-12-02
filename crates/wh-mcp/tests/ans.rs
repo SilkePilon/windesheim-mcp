@@ -425,7 +425,10 @@ async fn a_download_returns_the_path_and_a_resource_link() {
     )
     .await;
     let out = structured(&result).clone();
-    let saved = target.path().join("werkstuk-voorbeeld.pdf");
+    // the saved path has symlinks resolved (macOS: /var is /private/var)
+    let saved = dunce::canonicalize(target.path())
+        .unwrap()
+        .join("werkstuk-voorbeeld.pdf");
     assert_eq!(out["path"], saved.to_string_lossy().as_ref());
     assert_eq!(out["size_bytes"], 14);
     assert_eq!(std::fs::read(&saved).unwrap(), b"%PDF synthetic");
