@@ -8,11 +8,12 @@ use std::time::Duration;
 
 use url::Url;
 use wh_auth::PageDump;
-use wh_auth::sites::same_site;
 use wh_http::{Page, safe_url};
-use wh_session::{Renewal, SecretStore, SessionError, SessionManager, Site, Source};
+use wh_session::{
+    PageProblem, Renewal, SecretStore, SessionManager, Site, Source, after_renewal, most,
+};
 
-use crate::download::DOWNLOAD_IDLE;
+use crate::download::TRANSFER_IDLE;
 use crate::error::{AnsError, ParseError};
 use crate::model::{
     Assignment, AssignmentResult, Course, QuestionResult, ResultDetail, ResultPage, ResultState,
@@ -25,45 +26,41 @@ pub const UNIVERSITY: u64 = 178;
 /// At most this many pages of one assignment list are read.
 const MAX_PAGES: usize = 20;
 
-/// Ans' answer once the session worked, and how the session was obtained: after a
-/// [`Renewal::SilentAnsRelogin`] the student's Ans session in the browser has ended (tools say so,
-/// spec §6.3), also when Ans' answer is an error.
-#[derive(Debug)]
-pub struct Answer<T> {
-    pub result: Result<T, AnsError>,
-    pub renewal: Renewal,
-}
+/// Ans' answer once the session worked, and how the session was obtained (see
+/// [`wh_session::Answer`]).
+pub type Answer<T> = wh_session::Answer<T, AnsError>;
 
 /// Session problems (outer: login required, lock busy, …) apart from Ans' own answer (inner).
-pub type Outcome<T> = Result<Answer<T>, SessionError>;
+pub type Outcome<T> = wh_session::Outcome<T, AnsError>;
 
-/// What a closure passed to `with_session` returns: the session error that makes
-/// `with_session` re-login (`SignedOut`) or fail, or Ans' answer.
-pub(crate) type Step<T> = Result<Result<T, AnsError>, SessionError>;
+/// What a closure passed to `with_session` returns.
+pub(crate) type Step<T> = wh_session::Step<T, AnsError>;
 
 /// `?` for the inner `Result` of a [`Step`]: return Ans' error as the closure's answer.
-macro_rules! ans_try {
-    ($e:expr) => {
-        match $e {
-            Ok(v) => v,
-            Err(e) => return Ok(Err(e)),
+pub(crate) use wh_session::step_try as ans_try;
+
+impl From<PageProblem> for AnsError {
+    fn from(p: PageProblem) -> Self {
+        match p {
+            PageProblem::ForeignLink(link) => AnsError::ForeignLink(link),
+            PageProblem::NotFound(path) => AnsError::NotFound(path),
+            PageProblem::Upstream { status, url } => AnsError::Upstream { status, url },
         }
-    };
+    }
 }
-pub(crate) use ans_try;
 
 pub struct AnsClient<S: SecretStore + 'static> {
     manager: Arc<SessionManager<S>>,
-    /// The longest wait for the next chunk of a download or upload ([`DOWNLOAD_IDLE`] unless a test
-    /// shortens it).
-    pub(crate) download_idle: Duration,
+    /// The longest wait for the next chunk of a download or upload ([`TRANSFER_IDLE`] unless a
+    /// test shortens it).
+    pub(crate) transfer_idle: Duration,
 }
 
 impl<S: SecretStore + 'static> Clone for AnsClient<S> {
     fn clone(&self) -> Self {
         Self {
             manager: self.manager.clone(),
-            download_idle: self.download_idle,
+            transfer_idle: self.transfer_idle,
         }
     }
 }
@@ -83,67 +80,20 @@ pub(crate) async fn get(site: &Site, path: &str) -> Step<Page> {
 
 /// `path` (relative, or a link Ans gave) on Ans. A link to another origin is not followed.
 pub(crate) fn ans_url(site: &Site, path: &str) -> Result<Url, AnsError> {
-    let ans = &site.endpoints().ans;
-    match ans.join(path) {
-        Ok(url) if on_ans(&url, ans) => Ok(url),
-        _ => Err(AnsError::ForeignLink(path.to_owned())),
-    }
-}
-
-/// Same scheme, host and port.
-pub(crate) fn on_ans(url: &Url, ans: &Url) -> bool {
-    url.scheme() == ans.scheme() && same_site(url, ans)
+    site.url(path).map_err(AnsError::from)
 }
 
 /// Signed out → `SignedOut`; a page that is not on Ans → `ForeignLink`; 2xx → the page; 404 →
 /// `NotFound`; else `Upstream`.
 pub(crate) fn checked(site: &Site, page: Page) -> Step<Page> {
-    if site.signed_out(&page) {
-        return Err(SessionError::SignedOut);
-    }
-    if !on_ans(&page.url, &site.endpoints().ans) {
-        return Ok(Err(AnsError::ForeignLink(safe_url(&page.url))));
-    }
-    Ok(match page.status {
-        200..=299 => Ok(page),
-        404 => Err(AnsError::NotFound(page.url.path().to_owned())),
-        status => Err(AnsError::Upstream {
-            status,
-            url: safe_url(&page.url),
-        }),
-    })
-}
-
-/// The renewal to report for several calls: a silent Ans re-login wins.
-fn most(a: Renewal, b: Renewal) -> Renewal {
-    match (a, b) {
-        (Renewal::SilentAnsRelogin, _) | (_, Renewal::SilentAnsRelogin) => {
-            Renewal::SilentAnsRelogin
-        }
-        (Renewal::Silent, _) | (_, Renewal::Silent) => Renewal::Silent,
-        _ => Renewal::None,
-    }
-}
-
-/// `e`, reporting `earlier` too (the renewal of a previous call of the same tool): a silent Ans
-/// re-login is never lost because a later step failed.
-fn after_renewal(e: SessionError, earlier: Renewal) -> SessionError {
-    let renewal = most(e.renewal(), earlier);
-    if renewal == e.renewal() {
-        return e;
-    }
-    let source = match e {
-        SessionError::AfterRenewal { source, .. } => source,
-        other => Box::new(other),
-    };
-    SessionError::AfterRenewal { renewal, source }
+    Ok(site.checked(page)?.map_err(AnsError::from))
 }
 
 impl<S: SecretStore + 'static> AnsClient<S> {
     pub fn new(manager: Arc<SessionManager<S>>) -> Self {
         Self {
             manager,
-            download_idle: DOWNLOAD_IDLE,
+            transfer_idle: TRANSFER_IDLE,
         }
     }
 
@@ -151,9 +101,10 @@ impl<S: SecretStore + 'static> AnsClient<S> {
         &self.manager
     }
 
-    /// The longest wait for the next chunk of a download before it is stopped (default 60 s).
-    pub fn with_download_idle(mut self, idle: Duration) -> Self {
-        self.download_idle = idle;
+    /// The longest wait for the next chunk of a download or upload before it is stopped
+    /// (default 60 s).
+    pub fn with_transfer_idle(mut self, idle: Duration) -> Self {
+        self.transfer_idle = idle;
         self
     }
 
@@ -428,22 +379,5 @@ impl<S: SecretStore + 'static> AnsClient<S> {
             questions,
             files,
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_landing_must_match_scheme_host_and_port() {
-        let ans: Url = "https://ans.app/".parse().unwrap();
-        assert!(on_ans(&"https://ans.app/x".parse().unwrap(), &ans));
-        assert!(!on_ans(&"http://ans.app/x".parse().unwrap(), &ans));
-        assert!(!on_ans(
-            &"https://ans.app.evil.example/".parse().unwrap(),
-            &ans
-        ));
-        assert!(!on_ans(&"https://ans.app:8443/".parse().unwrap(), &ans));
     }
 }

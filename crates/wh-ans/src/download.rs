@@ -18,7 +18,7 @@ use crate::model::Downloaded;
 /// A large file over a slow connection: the client's 30 s default is far too short.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(3600);
 /// The longest wait for the next chunk: a stalled stream ends, which releases the session lock.
-pub(crate) const DOWNLOAD_IDLE: Duration = Duration::from_secs(60);
+pub(crate) const TRANSFER_IDLE: Duration = Duration::from_secs(60);
 const MAX_NAME_BYTES: usize = 180;
 
 /// `<state_dir>/downloads`, used when the caller names no directory.
@@ -261,7 +261,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
     /// when missing; the returned path is absolute). The file gets Ans' own name, made safe, with
     /// ` (1)`… when it exists.
     pub async fn download(&self, upload_id: u64, dir: &Path) -> Outcome<Downloaded> {
-        let idle = self.download_idle;
+        let idle = self.transfer_idle;
         self.read(move |site| async move {
             let url = match ans_url(&site, &format!("/uploads/{upload_id}/download")) {
                 Ok(url) => url,

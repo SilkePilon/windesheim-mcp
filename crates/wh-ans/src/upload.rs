@@ -388,7 +388,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
     /// Upload the file of `plan` (once; see the module docs). The file must be unchanged since
     /// the preview.
     pub async fn upload(&self, plan: &UploadPlan) -> Outcome<UploadDone> {
-        let idle = self.download_idle;
+        let idle = self.transfer_idle;
         self.write(move |site| async move {
             // the file is described by the open handle, not by what the plan claims
             let (file, local) = ans_try!(open_planned(plan).await);
@@ -544,7 +544,7 @@ impl<S: SecretStore + 'static> AnsClient<S> {
     /// Submit the assignment of `plan` (once; definitive in Ans). The files on Ans must be
     /// exactly those of the preview.
     pub async fn submit(&self, plan: &SubmitPlan) -> Outcome<SubmitDone> {
-        let idle = self.download_idle;
+        let idle = self.transfer_idle;
         self.write(move |site| async move {
             let page = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
             let ready = ans_try!(submit_form(&page));

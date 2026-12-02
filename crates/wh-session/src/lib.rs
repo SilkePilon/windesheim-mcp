@@ -1,5 +1,6 @@
 //! Credentials, the encrypted shared session, and the re-authentication ladder (spec §6).
 
+pub mod answer;
 pub mod debug;
 pub mod error;
 pub mod manager;
@@ -7,6 +8,7 @@ pub mod paths;
 pub mod secrets;
 pub mod store;
 
+pub use answer::{Answer, Outcome, PageProblem, Step, after_renewal, most, same_origin};
 pub use error::SessionError;
 pub use manager::{
     KeyStorage, Renewal, SessionManager, Site, Source, SourceState, SourceStatus, Status,

@@ -588,7 +588,7 @@ async fn ans_failing_after_the_object_store_is_unconfirmed() {
         let dir = tempfile::tempdir().unwrap();
         let file = local_file(dir.path(), "verslag.pdf", b"x");
         let c =
-            client(&server, dir.path()).with_download_idle(std::time::Duration::from_millis(300));
+            client(&server, dir.path()).with_transfer_idle(std::time::Duration::from_millis(300));
         let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
         let err = c.upload(&plan).await.unwrap().result.unwrap_err();
         let m = unconfirmed(err);
@@ -617,7 +617,7 @@ async fn a_stalled_object_store_is_cut_off_and_nothing_is_announced() {
         .await;
     let dir = tempfile::tempdir().unwrap();
     let file = local_file(dir.path(), "verslag.pdf", b"x");
-    let c = client(&server, dir.path()).with_download_idle(std::time::Duration::from_millis(300));
+    let c = client(&server, dir.path()).with_transfer_idle(std::time::Duration::from_millis(300));
     let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
     let started = std::time::Instant::now();
     let err = c.upload(&plan).await.unwrap().result.unwrap_err();

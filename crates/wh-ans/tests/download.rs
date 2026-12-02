@@ -194,7 +194,7 @@ async fn a_stalled_stream_ends_after_the_idle_timeout_and_leaves_no_file() {
     ans_redirects_to_raw(&server, addr).await;
     let state = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir().unwrap();
-    let c = client(&server, state.path()).with_download_idle(Duration::from_millis(300));
+    let c = client(&server, state.path()).with_transfer_idle(Duration::from_millis(300));
     let out = tokio::time::timeout(Duration::from_secs(10), c.download(30000001, target.path()))
         .await
         .expect("the stalled download returns, which releases the session lock");
@@ -256,7 +256,7 @@ async fn a_download_that_gets_no_answer_ends_after_the_idle_timeout() {
         .await;
     let state = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir().unwrap();
-    let c = client(&server, state.path()).with_download_idle(Duration::from_millis(300));
+    let c = client(&server, state.path()).with_transfer_idle(Duration::from_millis(300));
     let started = Instant::now();
     let out = c.download(30000001, target.path()).await.unwrap().result;
     assert!(matches!(out, Err(AnsError::Io(_))), "{out:?}");
