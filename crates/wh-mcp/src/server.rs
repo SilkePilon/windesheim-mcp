@@ -48,7 +48,9 @@ student's courses, `bs_content` a course's modules and topics (files and links),
 `bs_assignments` the dropbox folders with due dates, the student's submissions and feedback, \
 `bs_grades` released grades, `bs_announcements` the course news, `bs_calendar` the student's \
 events in a date range, and `bs_download` saves a file by the `download` reference those tools \
-give. Times are local Dutch time.";
+give. Times are local Dutch time. `bs_submit` hands a local file in to a dropbox folder: call it \
+only when the student asks; it is confirmed like `ans_upload` (a form, or a code on the student's \
+screen) and the student cannot withdraw a submission.";
 
 pub const NO_ACCOUNT: &str =
     "no Windesheim account is configured; the student runs `windesheim-mcp setup` in a terminal";

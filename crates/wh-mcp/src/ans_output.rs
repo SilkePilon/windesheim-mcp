@@ -127,7 +127,7 @@ pub struct DownloadOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WriteState {
-    /// Done on Ans.
+    /// Done on the site (Ans or Brightspace).
     Done,
     /// Nothing was done: a confirmation code is on the student's screen. Show `summary`, ask the
     /// student for the code, and call the tool again with the same arguments and the code as

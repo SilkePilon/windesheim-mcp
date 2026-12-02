@@ -6,10 +6,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use wh_brightspace::{
     Announcement, Assignment, ContentModule, Course, CourseContent, CourseGrades, Downloaded,
-    Event, Phase, SubmissionState,
+    Event, Phase, SubmissionOut, SubmissionRule, SubmissionState, SubmitPlan,
 };
 
-use crate::ans_output::quoted;
+use crate::ans_output::{WriteState, quoted};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BsCoursesOutput {
@@ -206,4 +206,131 @@ pub fn bs_download_message(file: &Downloaded) -> String {
         file.size_bytes,
         quoted(&file.path)
     )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BsSubmitOutput {
+    pub state: WriteState,
+    /// What the submission does (shown to the student before it happens).
+    pub summary: String,
+    pub plan: SubmitPlan,
+    /// For `confirmation_required`: how long the code on the student's screen stays valid.
+    pub expires_in_secs: Option<u64>,
+    /// For `done`: the new submission.
+    pub submission: Option<SubmissionOut>,
+    /// For `done`: every submission of the student in the folder.
+    pub submissions: Vec<SubmissionOut>,
+    pub notice: Option<String>,
+    pub message: String,
+}
+
+/// The summary the student confirms for a submission.
+pub fn bs_submit_summary(plan: &SubmitPlan) -> String {
+    let mut s = format!(
+        "Submit the file {} ({} bytes) from {} to the Brightspace dropbox folder {} (id {}) in \
+         the course {}.",
+        quoted(&plan.file_name),
+        plan.size_bytes,
+        quoted(&plan.path),
+        quoted(&plan.folder),
+        plan.folder_id,
+        quoted(&plan.course)
+    );
+    if plan.past_due {
+        s.push_str(&format!(
+            " The due date ({}) has passed: Brightspace marks the submission late.",
+            plan.due_at.as_deref().unwrap_or("?")
+        ));
+    }
+    if plan.group {
+        s.push_str(" This is a group folder: the submission counts for the whole group.");
+    }
+    let earlier: Vec<String> = plan
+        .earlier
+        .iter()
+        .flat_map(|e| e.files.iter().map(|f| quoted(&f.name)))
+        .collect();
+    match (plan.rule, earlier.is_empty()) {
+        (Some(SubmissionRule::Overwrite), false) => s.push_str(&format!(
+            " This replaces the earlier submission ({}).",
+            earlier.join(", ")
+        )),
+        (Some(SubmissionRule::OnlyOne), _) => {
+            s.push_str(" The folder takes only one submission: this is the final one.")
+        }
+        (_, false) => s.push_str(&format!(
+            " Earlier submissions stay ({}).",
+            earlier.join(", ")
+        )),
+        (_, true) => {}
+    }
+    if let Some(note) = &plan.note {
+        s.push(' ');
+        s.push_str(note);
+    }
+    s.push_str(" The student cannot withdraw a submission.");
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(rule: Option<SubmissionRule>, earlier: &[&str]) -> SubmitPlan {
+        SubmitPlan {
+            course_id: 1,
+            course: "BC1".into(),
+            folder_id: 2,
+            folder: "DP0.1".into(),
+            path: "/home/s/verslag.pdf".into(),
+            file_name: "verslag.pdf".into(),
+            size_bytes: 3,
+            modified: "0".into(),
+            file_id: None,
+            due_at: Some("2026-10-30T17:00".into()),
+            past_due: true,
+            group: false,
+            rule,
+            earlier: earlier
+                .iter()
+                .enumerate()
+                .map(|(i, n)| SubmissionOut {
+                    id: i as u64,
+                    submitted_at: None,
+                    late: false,
+                    comment: None,
+                    files: vec![wh_brightspace::FileRef {
+                        name: (*n).into(),
+                        size_bytes: None,
+                        download: "x".into(),
+                    }],
+                })
+                .collect(),
+            note: None,
+        }
+    }
+
+    #[test]
+    fn the_summary_says_what_happens_to_earlier_submissions() {
+        let s = bs_submit_summary(&plan(Some(SubmissionRule::Overwrite), &["oud.pdf"]));
+        assert!(s.starts_with(
+            r#"Submit the file "verslag.pdf" (3 bytes) from "/home/s/verslag.pdf" to the Brightspace dropbox folder "DP0.1" (id 2) in the course "BC1"."#
+        ), "{s}");
+        assert!(s.contains("marks the submission late"), "{s}");
+        assert!(
+            s.contains(r#"This replaces the earlier submission ("oud.pdf")."#),
+            "{s}"
+        );
+        let s = bs_submit_summary(&plan(Some(SubmissionRule::KeepAll), &["oud.pdf"]));
+        assert!(
+            s.contains(r#"Earlier submissions stay ("oud.pdf")."#),
+            "{s}"
+        );
+        let s = bs_submit_summary(&plan(Some(SubmissionRule::OnlyOne), &[]));
+        assert!(s.contains("this is the final one"), "{s}");
+        assert!(
+            s.ends_with("The student cannot withdraw a submission."),
+            "{s}"
+        );
+    }
 }

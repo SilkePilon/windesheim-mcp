@@ -9,6 +9,7 @@ use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use rmcp::service::{RoleClient, RunningService};
 use serde_json::{Value, json};
 use wh_auth::Endpoints;
+use wh_mcp::confirm::{ConfirmCode, Notifier};
 use wh_mcp::{DynStore, Manager, ServerOptions, WhServer};
 use wh_session::{MemoryStore, SecretStore, SessionManager, password_key};
 use wiremock::matchers::{method, path};
@@ -76,19 +77,36 @@ fn fixed_unix() -> i64 {
     1_796_200_200
 }
 
-pub fn opts() -> ServerOptions {
-    ServerOptions {
+/// The confirmation codes the server showed the student (instead of desktop notifications).
+type Codes = Arc<std::sync::Mutex<Vec<ConfirmCode>>>;
+
+pub fn opts_codes() -> (ServerOptions, Codes) {
+    let codes = Codes::default();
+    let seen = codes.clone();
+    let opts = ServerOptions {
         notify: false,
         step_wait: Duration::from_secs(5),
         wait: Duration::from_secs(5),
         unix_now: fixed_unix,
+        confirm_notifier: Notifier::new(move |code: &ConfirmCode| {
+            seen.lock().unwrap().push(code.clone());
+            Ok(())
+        }),
         ..ServerOptions::default()
-    }
+    };
+    (opts, codes)
 }
 
 async fn connect(manager: Result<Manager, String>) -> RunningService<RoleClient, ()> {
+    connect_with(manager, opts_codes().0).await
+}
+
+async fn connect_with(
+    manager: Result<Manager, String>,
+    opts: ServerOptions,
+) -> RunningService<RoleClient, ()> {
     let (server_io, client_io) = tokio::io::duplex(256 * 1024);
-    let server = WhServer::new(manager, opts());
+    let server = WhServer::new(manager, opts);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.unwrap();
         let _ = running.waiting().await;
@@ -356,5 +374,121 @@ async fn an_unreadable_own_entry_is_state_unknown_with_a_note() {
             .contains("State unknown for \""),
         "{out}"
     );
+    client.cancel().await.unwrap();
+}
+
+/// A folder that takes the submission: empty `times` times, then listing `verslag.pdf`.
+async fn accepting_folder(server: &MockServer, times: u64) {
+    answer(
+        server,
+        &format!("{LE}/dropbox/folders/"),
+        "dropbox_folders.json",
+    )
+    .await;
+    let mine = format!("{LE}/dropbox/folders/179673/submissions/mysubmissions/");
+    Mock::given(method("GET"))
+        .and(path(&mine))
+        .respond_with(json_body("[]".into()))
+        .up_to_n_times(times)
+        .with_priority(1)
+        .mount(server)
+        .await;
+    let after = fixture("mysubmissions_submitted.json", &server.uri())
+        .replace("werkstuk-voorbeeld.pdf", "verslag.pdf")
+        .replace("2000001", "2000009");
+    Mock::given(method("GET"))
+        .and(path(&mine))
+        .respond_with(json_body(after))
+        .mount(server)
+        .await;
+    answer(server, "/d2l/lp/auth/xsrf-tokens", "xsrf_tokens.json").await;
+    Mock::given(method("POST"))
+        .and(path(&mine))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(server)
+        .await;
+}
+
+async fn posts(server: &MockServer) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST")
+        .count()
+}
+
+#[tokio::test]
+async fn without_forms_a_code_on_the_students_screen_confirms_the_submission() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    // empty for two previews and the check before the POST
+    accepting_folder(&server, 3).await;
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let file = work.path().join("verslag.pdf");
+    std::fs::write(&file, b"%PDF synthetic").unwrap();
+    let (opts, codes) = opts_codes();
+    let client = connect_with(manager(&server, dir.path()), opts).await;
+    let args = json!({ "course": "202642", "folder": 179673, "path": file.to_string_lossy() });
+
+    let out = structured(&call(&client, "bs_submit", args.clone()).await).clone();
+    assert_eq!(out["state"], "confirmation_required");
+    assert!(
+        out["summary"].as_str().unwrap().contains(
+            r#"to the Brightspace dropbox folder "Insturen - boter-kaas-en-eieren" (id 179673)"#
+        ),
+        "{out}"
+    );
+    assert_eq!(posts(&server).await, 0);
+    let code = {
+        let codes = codes.lock().unwrap();
+        assert_eq!(codes.len(), 1);
+        assert_eq!(codes[0].tool, "bs_submit");
+        codes[0].code.clone()
+    };
+    // the code is never in the result
+    assert!(!out.to_string().contains(&code));
+
+    let mut confirmed = args.clone();
+    confirmed["confirm_token"] = json!(code);
+    let out = structured(&call(&client, "bs_submit", confirmed).await).clone();
+    assert_eq!(out["state"], "done", "{out}");
+    assert_eq!(out["submission"]["id"], 2000009);
+    assert_eq!(
+        out["message"],
+        r#"Submitted "verslag.pdf" to "Insturen - boter-kaas-en-eieren" on Brightspace."#
+    );
+    assert_eq!(posts(&server).await, 1);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_submission_needs_an_absolute_path_outside_the_servers_own_directories() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = connect(manager(&server, dir.path())).await;
+    let text = error_text(
+        &call(
+            &client,
+            "bs_submit",
+            json!({ "course": "202642", "folder": 179673, "path": "verslag.pdf" }),
+        )
+        .await,
+    );
+    assert!(text.contains("absolute path"), "{text}");
+    let own = dir.path().join("session.json");
+    std::fs::write(&own, b"x").unwrap();
+    let text = error_text(
+        &call(
+            &client,
+            "bs_submit",
+            json!({ "course": "202642", "folder": 179673, "path": own.to_string_lossy() }),
+        )
+        .await,
+    );
+    assert!(text.contains("own directory"), "{text}");
+    assert!(server.received_requests().await.unwrap().is_empty());
     client.cancel().await.unwrap();
 }

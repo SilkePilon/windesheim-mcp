@@ -125,7 +125,7 @@ impl WhServer {
 
     /// `Err` when `path` (symlinks resolved) lies in the server's state dir (session, keys,
     /// downloads, page outlines) or config dir: those are never uploaded.
-    fn outside_own_dirs(&self, path: &Path) -> Result<(), String> {
+    pub(crate) fn outside_own_dirs(&self, path: &Path) -> Result<(), String> {
         // a path that does not resolve is reported by the preview
         let Ok(file) = std::fs::canonicalize(path) else {
             return Ok(());

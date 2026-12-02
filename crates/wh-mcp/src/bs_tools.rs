@@ -6,16 +6,24 @@ use std::path::{Path, PathBuf};
 
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{CallToolResult, ContentBlock, Resource};
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{schemars, tool, tool_router};
 use serde::Deserialize;
 use wh_brightspace::{BsClient, Item};
 
 use crate::DynStore;
+use crate::ans_output::{WriteState, quoted};
 use crate::bs_output::{
     BsAnnouncementsOutput, BsAssignmentsOutput, BsCalendarOutput, BsContentOutput, BsCoursesOutput,
-    BsDownloadOutput, BsGradesOutput, bs_download_message,
+    BsDownloadOutput, BsGradesOutput, BsSubmitOutput, bs_download_message, bs_submit_summary,
 };
 use crate::server::WhServer;
+use crate::writes::{WriteTexts, Written};
+
+const BS_SUBMIT: WriteTexts = WriteTexts {
+    tool: "bs_submit",
+    site: "Brightspace",
+};
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct BsCoursesArgs {
@@ -66,6 +74,19 @@ pub struct BsDownloadArgs {
     /// Absolute path of the directory to save into (created when missing); default: the
     /// server's downloads directory.
     pub dir: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct BsSubmitArgs {
+    /// A course id (from `bs_courses`) or part of its name or code (one course).
+    pub course: String,
+    /// The dropbox folder id (`id` from `bs_assignments`).
+    pub folder: u64,
+    /// Absolute path of the local file to submit.
+    pub path: String,
+    /// After a `confirmation_required` result: the confirmation code the student read on their
+    /// screen and gave you. Only the student has it; never guess one.
+    pub confirm_token: Option<String>,
 }
 
 impl WhServer {
@@ -265,5 +286,85 @@ impl WhServer {
         let mut result = CallToolResult::structured(value);
         result.content.push(ContentBlock::resource_link(link));
         Ok(result)
+    }
+
+    #[tool(
+        description = "Hand a local file in to a Brightspace dropbox folder (a submission; the \
+                       student cannot withdraw it, and in some folders it replaces the earlier \
+                       one). Only when the student asks. The student confirms a summary in a \
+                       form; without forms the result is `confirmation_required` and a \
+                       confirmation code appears on the student's screen: show the `summary`, \
+                       ask the student for the code and call again with it as `confirm_token`.",
+        annotations(
+            title = "Submit to a Brightspace folder",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn bs_submit(
+        &self,
+        Parameters(args): Parameters<BsSubmitArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<BsSubmitOutput>, String> {
+        if !Path::new(&args.path).is_absolute() {
+            return Err(format!(
+                "`path` must be an absolute path, not {:?}",
+                args.path
+            ));
+        }
+        self.outside_own_dirs(Path::new(&args.path))?;
+        let bs = self.bs()?;
+        let (plan, notice) = self
+            .answer(
+                bs.plan_submit(&args.course, args.folder, Path::new(&args.path))
+                    .await,
+            )
+            .await?;
+        let summary = bs_submit_summary(&plan);
+        let mut out = BsSubmitOutput {
+            state: WriteState::Cancelled,
+            summary: summary.clone(),
+            plan: plan.clone(),
+            expires_in_secs: None,
+            submission: None,
+            submissions: Vec::new(),
+            notice: None,
+            message: "The student did not confirm; nothing was submitted.".into(),
+        };
+        let (written, notice) = self
+            .confirmed_write(
+                &ctx,
+                BS_SUBMIT,
+                args.confirm_token.as_deref(),
+                &plan.fingerprint(),
+                &summary,
+                notice,
+                || bs.submit(&plan),
+            )
+            .await?;
+        let done = match written {
+            Written::Done(done) => done,
+            Written::Cancelled => return Ok(Json(BsSubmitOutput { notice, ..out })),
+            Written::ConfirmationRequired {
+                expires_in_secs,
+                message,
+            } => {
+                out.state = WriteState::ConfirmationRequired;
+                out.expires_in_secs = Some(expires_in_secs);
+                out.message = message;
+                return Ok(Json(BsSubmitOutput { notice, ..out }));
+            }
+        };
+        out.state = WriteState::Done;
+        out.message = format!(
+            "Submitted {} to {} on Brightspace.",
+            quoted(&plan.file_name),
+            quoted(&plan.folder)
+        );
+        out.submission = Some(done.submission);
+        out.submissions = done.submissions;
+        Ok(Json(BsSubmitOutput { notice, ..out }))
     }
 }

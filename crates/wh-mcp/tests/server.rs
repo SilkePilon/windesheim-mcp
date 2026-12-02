@@ -168,6 +168,11 @@ const TOOLS: &[(&str, Hints)] = &[
         "bs_grades",
         (Some(true), Some(false), Some(true), Some(true)),
     ),
+    // a submission cannot be withdrawn and may replace the earlier one
+    (
+        "bs_submit",
+        (Some(false), Some(true), Some(false), Some(true)),
+    ),
     ("login", (Some(false), Some(false), Some(false), Some(true))),
     (
         "login_code",
