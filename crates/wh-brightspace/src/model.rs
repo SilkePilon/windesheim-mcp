@@ -259,6 +259,9 @@ pub struct SubmitPlan {
     pub due_at: Option<String>,
     /// The deadline has passed: Brightspace marks the submission late.
     pub past_due: bool,
+    /// The due date is less than 5 minutes away: once it passes, the submission is refused (a
+    /// new preview is needed).
+    pub due_soon: bool,
     /// A group folder: the submission counts for the whole group.
     pub group: bool,
     pub rule: Option<SubmissionRule>,

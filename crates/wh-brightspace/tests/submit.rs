@@ -673,3 +673,72 @@ async fn a_403_on_the_post_with_a_lost_session_is_unconfirmed() {
         "{e}"
     );
 }
+
+/// A clock the test moves (only the lock test uses it).
+static MOVING_NOW: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(common::FIXED_NOW);
+
+fn moving_now() -> i64 {
+    MOVING_NOW.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn the_deadline_is_checked_when_the_session_lock_is_held_not_before() {
+    let server = MockServer::start().await;
+    enrolled(&server).await;
+    // due two minutes after the preview
+    folders_with(&server, |f| {
+        f["DueDate"] = "2026-12-02T08:32:00.000Z".into();
+    })
+    .await;
+    submissions(&server, 100, "x").await;
+    accepting(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf");
+    let manager = common::manager(&server, dir.path());
+    let c = wh_brightspace::BsClient::new(manager.clone()).with_clock(moving_now);
+    let plan = c
+        .plan_submit("202642", FOLDER, &file)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert!(!plan.past_due);
+    assert!(plan.due_soon, "two minutes before the due date");
+    // another call holds the session while the due date passes
+    let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+    let holder = {
+        let manager = manager.clone();
+        tokio::spawn(async move {
+            let mut held = Some(held_tx);
+            manager
+                .with_session(wh_session::Source::Brightspace, move |_site| {
+                    let held = held.take();
+                    async move {
+                        if let Some(tx) = held {
+                            let _ = tx.send(());
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                        Ok(Ok::<(), BsError>(()))
+                    }
+                })
+                .await
+        })
+    };
+    held_rx.await.unwrap();
+    let submit = tokio::spawn({
+        let c = c.clone();
+        let plan = plan.clone();
+        async move { c.submit(&plan).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    MOVING_NOW.store(common::FIXED_NOW + 600, std::sync::atomic::Ordering::SeqCst);
+    let (held, _) = holder.await.unwrap().unwrap();
+    held.unwrap();
+    let e = submit.await.unwrap().unwrap().result.unwrap_err();
+    assert!(
+        matches!(&e, BsError::Refused(m) if m.contains("due date") && m.contains("nothing was submitted")),
+        "{e}"
+    );
+    assert!(posts(&server).await.is_empty());
+}

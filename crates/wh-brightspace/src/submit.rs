@@ -40,6 +40,9 @@ use crate::model::{Phase, SubmissionOut, SubmissionRule, SubmitDone, SubmitPlan}
 use crate::parse;
 use crate::valence::{DropboxFolder, EntityDropbox, WhoAmI, XsrfTokens};
 
+/// A due date closer than this (seconds) is pointed out in the preview.
+const DUE_SOON_SECS: i64 = 5 * 60;
+
 /// A large file over a slow connection.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(3600);
 
@@ -273,6 +276,7 @@ impl<S: SecretStore + 'static> BsClient<S> {
                 file_id: file.file_id.clone(),
                 due_at: f.due_date.as_deref().and_then(clock::local_from_utc),
                 past_due: due.is_some_and(|d| now > d),
+                due_soon: due.is_some_and(|d| now <= d && d - now < DUE_SOON_SECS),
                 group: f.dropbox_type == 1,
                 rule: parse::rule(f.submissions_rule),
                 earlier,
@@ -286,7 +290,7 @@ impl<S: SecretStore + 'static> BsClient<S> {
     /// preview, and the folder's submissions too.
     pub async fn submit(&self, plan: &SubmitPlan) -> Outcome<SubmitDone> {
         let idle = self.transfer_idle;
-        let now = self.now();
+        let client = self;
         let planned = LocalFile {
             abs: PathBuf::from(&plan.path),
             name: plan.file_name.clone(),
@@ -301,7 +305,9 @@ impl<S: SecretStore + 'static> BsClient<S> {
         let file = std::sync::Mutex::new(Some(file));
         let (file, local) = (&file, &local);
         self.write(move |site| async move {
-            // 1. nothing sent yet: a sign-out here renews the session without a submission
+            // 1. nothing sent yet: a sign-out here renews the session without a submission.
+            // The time is read under the lock: waiting for it may take long.
+            let now = client.now();
             let (course, folder_id) = (plan.course_id, plan.folder_id);
             let f = bs_try!(folder(&site, course, folder_id).await?);
             let before = bs_try!(mine(&site, course, folder_id).await?);

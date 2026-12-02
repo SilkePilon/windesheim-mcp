@@ -242,6 +242,13 @@ pub fn bs_submit_summary(plan: &SubmitPlan) -> String {
             plan.due_at.as_deref().unwrap_or("?")
         ));
     }
+    if plan.due_soon && !plan.past_due {
+        s.push_str(&format!(
+            " The due date ({}) is less than 5 minutes away: once it passes before the \
+             submission is sent, nothing is submitted and a new preview is needed.",
+            plan.due_at.as_deref().unwrap_or("?")
+        ));
+    }
     if plan.group {
         s.push_str(" This is a group folder: the submission counts for the whole group.");
     }
@@ -307,6 +314,7 @@ mod tests {
             file_id: None,
             due_at: Some("2026-10-30T17:00".into()),
             past_due: true,
+            due_soon: false,
             group: false,
             rule,
             earlier: earlier
@@ -361,6 +369,16 @@ mod tests {
         );
         let s = bs_submit_summary(&plan(Some(SubmissionRule::OnlyOne), &[]));
         assert!(s.contains("this is the final one"), "{s}");
+        assert!(!s.contains("minutes"), "{s}");
+        // a due date close by: confirm quickly, or it is refused
+        let mut soon = plan(Some(SubmissionRule::KeepAll), &[]);
+        soon.past_due = false;
+        soon.due_soon = true;
+        let s = bs_submit_summary(&soon);
+        assert!(
+            s.contains("The due date (2026-10-30T17:00) is less than 5 minutes away"),
+            "{s}"
+        );
         assert!(
             s.ends_with("The student cannot withdraw a submission."),
             "{s}"

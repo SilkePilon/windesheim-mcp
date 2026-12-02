@@ -37,8 +37,11 @@ pub fn forbidden_text() -> ResponseTemplate {
 }
 
 /// 2 Dec 2026, 08:30 UTC (09:30 in the Netherlands).
+pub const FIXED_NOW: i64 = 1_796_200_200;
+
+/// [`FIXED_NOW`] as a clock.
 pub fn fixed_now() -> i64 {
-    1_796_200_200
+    FIXED_NOW
 }
 
 /// A session manager whose stored session has a Brightspace cookie for the mock server.
