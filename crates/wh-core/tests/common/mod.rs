@@ -73,6 +73,11 @@ pub fn manager(server: &MockServer, dir: &Path) -> Arc<SessionManager<MemoryStor
 }
 
 pub fn core(server: &MockServer, dir: &Path) -> Core<MemoryStore> {
+    core_at(server, dir, fixed_now)
+}
+
+/// [`core`] with its own clock (the session file is written again).
+pub fn core_at(server: &MockServer, dir: &Path, now: fn() -> i64) -> Core<MemoryStore> {
     let m = manager(server, dir);
     Core::new(
         AnsClient::new(m.clone()),
@@ -80,7 +85,7 @@ pub fn core(server: &MockServer, dir: &Path) -> Core<MemoryStore> {
         MijnClient::new(m).with_clock(fixed_now),
         dir,
     )
-    .with_clock(fixed_now)
+    .with_clock(now)
 }
 
 pub async fn ans(server: &MockServer) {
@@ -115,6 +120,7 @@ pub async fn brightspace(server: &MockServer) {
         ),
         (format!("{LE}/calendar/events/myEvents/"), "calendar.json"),
         (format!("{LE}/202642/news/"), "news.json"),
+        (format!("{LE}/202642/content/toc"), "toc.json"),
     ] {
         Mock::given(method("GET"))
             .and(path(at))
@@ -163,4 +169,9 @@ pub async fn hits(server: &MockServer, at: &str) -> usize {
         .iter()
         .filter(|r| r.url.path() == at)
         .count()
+}
+
+/// Every request the server received.
+pub async fn requests(server: &MockServer) -> usize {
+    server.received_requests().await.unwrap_or_default().len()
 }
