@@ -1,0 +1,30 @@
+[package]
+name = "wh-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+live = []
+
+[dependencies]
+wh-http.workspace = true
+wh-session.workspace = true
+wh-ans.workspace = true
+wh-brightspace.workspace = true
+wh-mijn.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+wh-auth.workspace = true
+wiremock.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -3383,6 +3383,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "wh-core"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "unicode-normalization",
+ "wh-ans",
+ "wh-auth",
+ "wh-brightspace",
+ "wh-http",
+ "wh-mijn",
+ "wh-session",
+ "wiremock",
+]
+
+[[package]]
 name = "wh-http"
 version = "2.0.0-alpha.1"
 dependencies = [
