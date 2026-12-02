@@ -306,13 +306,40 @@ default, write tools always confirmed.
 ## 8. Release
 
 - Tag `v1` on the Python version; develop on `v2`; replace `main` at the first v2 release.
-- `dist` (axodotdev) builds Linux x86_64/aarch64 (musl, static), macOS universal, Windows x86_64, plus shell and
-  PowerShell installers, on tag.
-- CI packs a `.mcpb` per platform (`server.type: binary`, `user_config` for student number and a `sensitive`
-  password) and publishes `server.json` (`io.github.silkepilon/windesheim-mcp`, `registryType: mcpb`,
-  `fileSha256`) to the MCP Registry with `mcp-publisher`.
+- `dist` (axodotdev cargo-dist 0.34, `dist-workspace.toml`, `[profile.dist]` in `Cargo.toml`) builds on a
+  version tag: `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (static, built natively with
+  `musl-tools` on x86_64 and arm64 runners; the only C code is aws-lc, keyring and notify-rust use zbus),
+  `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, plus shell and PowerShell
+  installers (into `$XDG_BIN_HOME`, else `~/.local/bin`). Only `windesheim-mcp` is distributed (the `wh-*`
+  crates have `publish = false`). `.github/workflows/release.yml` is generated (`dist generate`) and checked
+  by `dist plan`. Verified locally (2026-12-02): `dist plan`; a static x86_64 musl build with a musl
+  toolchain (`dist build`, the binary answers `tools/list`); an aarch64 musl cross build. macOS and Windows
+  binaries are built by CI only.
+- `.github/workflows/mcpb.yml` (a dist `post-announce-jobs` hook, permissions `contents: write`,
+  `id-token: write`) runs after the GitHub Release exists: it downloads the release archives, makes one
+  universal macOS binary with `lipo`, and packs four bundles with the official CLI (`@anthropic-ai/mcpb`
+  2.1.2) through `mcpb/pack.sh`: `windesheim-mcp-darwin.mcpb`, `-win32-x86_64.mcpb`, `-linux-x86_64.mcpb`,
+  `-linux-aarch64.mcpb` (MCPB manifest 0.4 is `platforms` only, not architectures). `mcpb/manifest.json`:
+  `server.type: binary`, `${__dirname}/server/windesheim-mcp serve` (`.exe` on win32 via
+  `platform_overrides`), `user_config` `student_number` (required) and `password` (`sensitive`,
+  required) passed as `WINDESHEIM_ACCOUNT` / `WINDESHEIM_PASSWORD`, the 26 tools, `prompts_generated`.
+  The bundles and their `.sha256` are uploaded to the release.
+- The same workflow writes `server.json` (`io.github.silkepilon/windesheim-mcp`, schema 2025-12-11, one
+  `registryType: mcpb` package per bundle with the release asset URL and `fileSha256`) with
+  `mcpb/server-json.sh`, and publishes it with `mcp-publisher` v1.8.21 (Sigstore-verified) after
+  `login github-oidc`. The checked-in `server.json` has `SET_BY_CI` hashes on purpose, so it cannot be
+  published by hand without the real ones. A test (`crates/wh-mcp/tests/release.rs`) keeps the manifest's
+  tools and both versions equal to the server's.
+- Verified locally without publishing: `mcpb validate` on the manifest, `mcpb pack` of both Linux bundles
+  (and the unpacked binary answers `tools/list`), the rendered `server.json` against the registry schema
+  and with `mcp-publisher validate`.
 - README: install per client (Claude Desktop `.mcpb`, `claude mcp add`, T3 Code, OpenCode, Cursor), disclaimer,
   privacy notes. MIT licence; keep NorthProt attribution if any Brightspace logic is ported.
+- Left to the author (manual, outward-facing): personal data in the early v2 history must be removed
+  (history rewrite) before the branch is published; push `v2` (and later replace `main`); push a version tag
+  (`v2.0.0-alpha.1`, equal to the workspace version) to run the release. Never run so far: the release
+  workflow, the bundle job and the registry publish. Bump `version` in `Cargo.toml`, `mcpb/manifest.json`
+  and `server.json` together for each release (the test checks this).
 
 ## 9. Phases
 
@@ -323,9 +350,19 @@ Each phase gets its own implementation plan.
 3. `wh-brightspace` + Brightspace tools.
 4. `wh-mijn` + mijn tools.
 5. `wh-core`: `whats_new`, `deadlines`, `schedule`, `search`; prompts.
-6. Release pipeline, `.mcpb`, Registry, README; migrate the author's vault script to the CLI mirror.
+6. Release pipeline, `.mcpb`, Registry, README (done 2026-12-02, §8); migrating the author's vault script to the
+   CLI mirror is left to the author.
 
 ## 10. Open points
+
+- Release (phase 6, 2026-12-02), open: (1) the registry's `server.json` has no platform field per
+  package, so the four `.mcpb` packages are told apart only by their file names; a client installing from
+  the registry may need to pick by name. (2) The binaries are not code-signed or notarised (macOS
+  Gatekeeper, Windows SmartScreen may warn). (3) The static Linux binary's keychain (Secret Service over
+  zbus) and notifications were not exercised at runtime, only `tools/list`. (4) `release.yml` uses
+  `uses: $/.github/workflows/mcpb.yml` (same repo at the running commit), as dist 0.34 generates it.
+  (5) The registry publish also runs for pre-release tags (the registry sorts semver pre-releases below
+  releases).
 
 - Decided 2026-12-02 (the author), see §5: downloads are not confined to a directory (never overwrite, safe names,
   Ans-only content); write confirmation without a form uses a code on the student's screen only, and refuses
