@@ -10,6 +10,7 @@ pub mod errors;
 pub mod job;
 pub mod output;
 pub mod server;
+pub mod writes;
 
 use std::sync::Arc;
 

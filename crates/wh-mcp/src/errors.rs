@@ -54,6 +54,18 @@ pub fn renewal_notice(renewal: Renewal) -> Option<String> {
     }
 }
 
+/// A source's own error (the session worked) as the text a tool returns.
+pub trait SourceError {
+    /// The text, with [`ANS_RELOGIN_NOTICE`] when a silent Ans re-login happened first.
+    fn tool_text(&self, renewal: Renewal) -> String;
+}
+
+impl SourceError for AnsError {
+    fn tool_text(&self, renewal: Renewal) -> String {
+        ans_error_text(self, renewal)
+    }
+}
+
 /// The text a tool returns for Ans' own answer `e` (the session worked), with
 /// [`ANS_RELOGIN_NOTICE`] when a silent Ans re-login happened first.
 pub fn ans_error_text(e: &AnsError, renewal: Renewal) -> String {

@@ -10,17 +10,15 @@ use rmcp::model::{CallToolResult, ContentBlock, Resource};
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{schemars, tool, tool_router};
 use serde::Deserialize;
-use wh_ans::{AnsClient, Answer, Outcome, Phase};
-use wh_session::SessionError;
+use wh_ans::{AnsClient, Phase};
 
 use crate::DynStore;
 use crate::ans_output::{
     AssignmentOut, AssignmentsOutput, CoursesOutput, DownloadOutput, ResultOutput, SubmitOutput,
-    UploadOutput, WriteState, confirmation_message, quoted, submit_summary, upload_summary,
+    UploadOutput, WriteState, quoted, submit_summary, upload_summary,
 };
-use crate::confirm::{self, ConfirmCode, Decision};
-use crate::errors::{ans_error_text, renewal_notice, session_error_text, with_notice};
 use crate::server::WhServer;
+use crate::writes::{WriteTexts, Written};
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct CoursesArgs {
@@ -73,17 +71,18 @@ pub struct SubmitArgs {
     pub confirm_token: Option<String>,
 }
 
-/// How the student's confirmation came out.
-enum Confirmation {
-    Given,
-    Declined,
-    /// No form: a code was shown on the student's screen.
-    CodeShown,
-}
-
 /// When the client has no forms and the code cannot be shown to the student either.
-pub const NO_WAY_TO_CONFIRM: &str = "no way to show the confirmation code on this system; use \
-an MCP client that supports confirmation forms. Nothing was done.";
+pub use crate::writes::NO_WAY_TO_CONFIRM;
+
+/// The write tools' words.
+const ANS_UPLOAD: WriteTexts = WriteTexts {
+    tool: "ans_upload",
+    site: "Ans",
+};
+const ANS_SUBMIT: WriteTexts = WriteTexts {
+    tool: "ans_submit",
+    site: "Ans",
+};
 
 /// The upload id in `file`: digits, an Ans path `/uploads/{id}…`, or a link to `/uploads/{id}…`
 /// on Ans itself (`ans`: scheme, host and port must match).
@@ -122,99 +121,6 @@ fn upload_id(file: &str, ans: &url::Url) -> Result<u64, String> {
 impl WhServer {
     pub(crate) fn ans(&self) -> Result<&AnsClient<DynStore>, String> {
         self.inner.ans.as_ref().map_err(Clone::clone)
-    }
-
-    /// Ans' answer and the re-login notice, or the tool's error text.
-    pub(crate) async fn answer<T>(
-        &self,
-        outcome: Outcome<T>,
-    ) -> Result<(T, Option<String>), String> {
-        match outcome {
-            Err(e) => Err(session_error_text(&e, self.own_login_running().await)),
-            Ok(Answer {
-                result: Ok(value),
-                renewal,
-            }) => Ok((value, renewal_notice(renewal))),
-            Ok(Answer {
-                result: Err(e),
-                renewal,
-            }) => Err(ans_error_text(&e, renewal)),
-        }
-    }
-}
-
-impl WhServer {
-    /// The student's confirmation of the action `fingerprint`: the code passed back, else the
-    /// form, else a new code shown on the student's screen (never returned to the agent).
-    async fn confirmation(
-        &self,
-        ctx: &RequestContext<RoleServer>,
-        tool: &str,
-        token: Option<&str>,
-        fingerprint: &str,
-        summary: &str,
-    ) -> Result<Confirmation, String> {
-        if let Some(token) = token {
-            self.inner
-                .confirms
-                .redeem(token, fingerprint)
-                .map_err(|e| e.text(tool))?;
-            return Ok(Confirmation::Given);
-        }
-        match confirm::ask(ctx, summary, self.inner.opts.elicit_wait).await {
-            Decision::Confirmed => Ok(Confirmation::Given),
-            Decision::Declined => Ok(Confirmation::Declined),
-            Decision::NoForm => {
-                let code = self.inner.confirms.issue(fingerprint);
-                let shown = self
-                    .inner
-                    .opts
-                    .confirm_notifier
-                    .show(ConfirmCode {
-                        tool: tool.to_owned(),
-                        code: code.clone(),
-                        summary: summary.to_owned(),
-                    })
-                    .await;
-                match shown {
-                    Ok(()) => Ok(Confirmation::CodeShown),
-                    Err(_) => {
-                        self.inner.confirms.revoke(&code);
-                        Err(NO_WAY_TO_CONFIRM.to_owned())
-                    }
-                }
-            }
-        }
-    }
-
-    /// Ans' answer to a confirmed write and the re-login notice, or the tool's error text.
-    /// `preview_notice` (a re-login while reading the preview) is reported either way. A session
-    /// renewed before the write sent nothing, and the code is used up: a new preview is needed.
-    async fn write_answer<T>(
-        &self,
-        outcome: Outcome<T>,
-        tool: &str,
-        preview_notice: Option<String>,
-    ) -> Result<(T, Option<String>), String> {
-        let relogin = match &outcome {
-            Err(e) => renewal_notice(e.renewal()),
-            Ok(answer) => renewal_notice(answer.renewal),
-        };
-        let notice = preview_notice.or(relogin);
-        match outcome {
-            Err(e) if matches!(e.root(), SessionError::SessionRenewed) => Err(with_notice(
-                format!(
-                    "the Ans session had expired and was renewed without 2FA before anything \
-                     was sent; nothing was sent. Call `{tool}` without `confirm_token` for a new \
-                     preview."
-                ),
-                notice.as_deref(),
-            )),
-            outcome => match self.answer(outcome).await {
-                Ok((value, _)) => Ok((value, notice)),
-                Err(text) => Err(with_notice(text, notice.as_deref())),
-            },
-        }
     }
 }
 
@@ -389,31 +295,30 @@ impl WhServer {
             notice: None,
             message: "The student did not confirm; nothing was uploaded.".into(),
         };
-        let fingerprint = plan.fingerprint();
-        match self
-            .confirmation(
+        let (written, notice) = self
+            .confirmed_write(
                 &ctx,
-                "ans_upload",
+                ANS_UPLOAD,
                 args.confirm_token.as_deref(),
-                &fingerprint,
+                &plan.fingerprint(),
                 &summary,
+                notice,
+                || ans.upload(&plan),
             )
-            .await
-            .map_err(|e| with_notice(e, notice.as_deref()))?
-        {
-            Confirmation::Given => {}
-            Confirmation::Declined => return Ok(Json(UploadOutput { notice, ..out })),
-            Confirmation::CodeShown => {
-                let ttl = self.inner.confirms.ttl().as_secs();
+            .await?;
+        let done = match written {
+            Written::Done(done) => done,
+            Written::Cancelled => return Ok(Json(UploadOutput { notice, ..out })),
+            Written::ConfirmationRequired {
+                expires_in_secs,
+                message,
+            } => {
                 out.state = WriteState::ConfirmationRequired;
-                out.expires_in_secs = Some(ttl);
-                out.message = confirmation_message("ans_upload", ttl);
+                out.expires_in_secs = Some(expires_in_secs);
+                out.message = message;
                 return Ok(Json(UploadOutput { notice, ..out }));
             }
-        }
-        let (done, notice) = self
-            .write_answer(ans.upload(&plan).await, "ans_upload", notice)
-            .await?;
+        };
         out.state = WriteState::Done;
         out.message = format!(
             "Uploaded {} to {}. It is not submitted yet: call `ans_submit` when the student \
@@ -458,31 +363,30 @@ impl WhServer {
             notice: None,
             message: "The student did not confirm; nothing was submitted.".into(),
         };
-        let fingerprint = plan.fingerprint();
-        match self
-            .confirmation(
+        let (written, notice) = self
+            .confirmed_write(
                 &ctx,
-                "ans_submit",
+                ANS_SUBMIT,
                 args.confirm_token.as_deref(),
-                &fingerprint,
+                &plan.fingerprint(),
                 &summary,
+                notice,
+                || ans.submit(&plan),
             )
-            .await
-            .map_err(|e| with_notice(e, notice.as_deref()))?
-        {
-            Confirmation::Given => {}
-            Confirmation::Declined => return Ok(Json(SubmitOutput { notice, ..out })),
-            Confirmation::CodeShown => {
-                let ttl = self.inner.confirms.ttl().as_secs();
+            .await?;
+        let done = match written {
+            Written::Done(done) => done,
+            Written::Cancelled => return Ok(Json(SubmitOutput { notice, ..out })),
+            Written::ConfirmationRequired {
+                expires_in_secs,
+                message,
+            } => {
                 out.state = WriteState::ConfirmationRequired;
-                out.expires_in_secs = Some(ttl);
-                out.message = confirmation_message("ans_submit", ttl);
+                out.expires_in_secs = Some(expires_in_secs);
+                out.message = message;
                 return Ok(Json(SubmitOutput { notice, ..out }));
             }
-        }
-        let (done, notice) = self
-            .write_answer(ans.submit(&plan).await, "ans_submit", notice)
-            .await?;
+        };
         out.state = WriteState::Done;
         out.message = format!("{} is submitted.", quoted(&done.title));
         out.uploads = done.uploads;

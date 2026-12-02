@@ -222,16 +222,8 @@ pub fn submit_summary(plan: &SubmitPlan) -> String {
     )
 }
 
-/// The `message` when the student's confirmation code is needed: what the agent must do.
-pub fn confirmation_message(tool: &str, ttl_secs: u64) -> String {
-    format!(
-        "Nothing was done yet. A confirmation code was shown on the student's screen: show the \
-         student `summary` and ask them for the code. Only the student can give it; never guess \
-         one. Then call `{tool}` again with the same arguments and the code as `confirm_token` \
-         (valid {} minute(s), once).",
-        ttl_secs.div_ceil(60)
-    )
-}
+/// The `message` when the student's confirmation code is needed (shared by every write tool).
+pub use crate::writes::confirmation_message;
 
 #[cfg(test)]
 mod tests {
