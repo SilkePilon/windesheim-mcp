@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use wh_ans::{AnsClient, Assignment, AssignmentResult, Course, Outcome, Phase};
 use wh_mcp::ans_output::{
-    AssignmentOut, AssignmentsOutput, CoursesOutput, DownloadOutput, ResultOutput,
+    AssignmentOut, AssignmentsOutput, CoursesOutput, DownloadOutput, ResultOutput, download_message,
 };
 use wh_mcp::errors::{ans_error_text, renewal_notice, session_error_text};
 use wh_session::{KeyringStore, Paths};
@@ -25,15 +25,15 @@ fn client(paths: &Paths) -> Result<AnsClient<KeyringStore>, wh_session::SessionE
 }
 
 /// Ans' answer and the re-login notice. Errors become the same text the MCP tools return (a
-/// re-login notice is part of it).
+/// re-login notice is part of it), without control characters (they quote Ans' text).
 fn answered<T>(outcome: Outcome<T>) -> Result<(T, Option<String>), String> {
     match outcome {
-        Err(e) => Err(session_error_text(&e, false)),
+        Err(e) => Err(plain(&session_error_text(&e, false))),
         Ok(answer) => {
             let notice = renewal_notice(answer.renewal);
             match answer.result {
                 Ok(value) => Ok((value, notice)),
-                Err(e) => Err(ans_error_text(&e, answer.renewal)),
+                Err(e) => Err(plain(&ans_error_text(&e, answer.renewal))),
             }
         }
     }
@@ -50,10 +50,24 @@ fn print_notice(notice: Option<&str>) {
     }
 }
 
+/// Text from Ans for the terminal: control characters (escape sequences, line breaks) and
+/// bidirectional overrides become spaces, so Ans' text cannot steer the terminal or fake lines.
+pub fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 pub fn render_courses(courses: &[Course]) -> String {
     courses
         .iter()
-        .map(|c| format!("  {:>8}  {}\n", c.id, c.name))
+        .map(|c| format!("  {:>8}  {}\n", c.id, plain(&c.name)))
         .collect()
 }
 
@@ -68,38 +82,49 @@ pub fn render_assignments(assignments: &[AssignmentOut]) -> String {
             let Assignment {
                 id, title, ends_at, ..
             } = &a.assignment;
-            let end = ends_at.as_deref().unwrap_or("-").replace('T', " ");
-            format!("  {phase:<8} {end:<16} {id:>8}  {title}\n")
+            let end = plain(ends_at.as_deref().unwrap_or("-")).replace('T', " ");
+            format!("  {phase:<8} {end:<16} {id:>8}  {}\n", plain(title))
         })
         .collect()
 }
 
 pub fn render_result(r: &AssignmentResult, message: &str) -> String {
-    let mut out = format!("{message}\n");
+    let mut out = format!("{}\n", plain(message));
     for u in &r.uploads {
-        out.push_str(&format!("  uploaded  {:>8}  {}\n", u.upload_id, u.name));
+        out.push_str(&format!(
+            "  uploaded  {:>8}  {}\n",
+            u.upload_id,
+            plain(&u.name)
+        ));
     }
     if let Some(detail) = &r.result {
         for q in &detail.questions {
-            let score = q
-                .score
-                .as_ref()
-                .map_or_else(|| "-".to_owned(), |s| format!("{} / {}", s.achieved, s.max));
+            let score = q.score.as_ref().map_or_else(
+                || "-".to_owned(),
+                |s| format!("{} / {}", plain(&s.achieved), plain(&s.max)),
+            );
             out.push_str(&format!(
                 "  {:<4} {score:<8} {:<20} {}\n",
-                q.code,
-                q.chosen_level.as_deref().unwrap_or("-"),
-                q.title
+                plain(&q.code),
+                plain(q.chosen_level.as_deref().unwrap_or("-")),
+                plain(&q.title)
             ));
             for c in &q.comments {
-                out.push_str(&format!("       comment: {c}\n"));
+                out.push_str(&format!("       comment: {}\n", plain(c)));
+            }
+            if let Some(why) = &q.detail_unavailable {
+                out.push_str(&format!("       (details unavailable: {})\n", plain(why)));
             }
         }
         for n in &detail.notices {
-            out.push_str(&format!("  {n}\n"));
+            out.push_str(&format!("  {}\n", plain(n)));
         }
         for f in &detail.files {
-            out.push_str(&format!("  file      {:>8}  {}\n", f.upload_id, f.name));
+            out.push_str(&format!(
+                "  file      {:>8}  {}\n",
+                f.upload_id,
+                plain(&f.name)
+            ));
         }
     }
     out
@@ -165,10 +190,7 @@ pub async fn download(file: String, dir: Option<PathBuf>, json: bool) -> CliResu
         .map(|u| u.to_string())
         .map_err(|()| format!("not an absolute path: {}", file.path))?;
     let out = DownloadOutput {
-        message: format!(
-            "Saved {} ({} bytes) to {}.",
-            file.file_name, file.size_bytes, file.path
-        ),
+        message: download_message(&file),
         file,
         uri,
         notice,
@@ -176,7 +198,7 @@ pub async fn download(file: String, dir: Option<PathBuf>, json: bool) -> CliResu
     if json {
         return print_json(&out);
     }
-    println!("{}", out.message);
+    println!("{}", plain(&out.message));
     print_notice(out.notice.as_deref());
     Ok(())
 }

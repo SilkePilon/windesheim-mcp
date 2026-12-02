@@ -173,6 +173,16 @@ pub fn quoted(text: &str) -> String {
     format!("{text:?}")
 }
 
+/// The `message` of a download (MCP and CLI): Ans' file name and the path quoted.
+pub fn download_message(file: &Downloaded) -> String {
+    format!(
+        "Saved {} ({} bytes) to {}.",
+        quoted(&file.file_name),
+        file.size_bytes,
+        quoted(&file.path)
+    )
+}
+
 /// The course part of a summary.
 fn in_course(course: Option<&str>) -> String {
     match course {
@@ -250,6 +260,21 @@ mod tests {
                 .collect(),
             single_file,
         }
+    }
+
+    #[test]
+    fn a_download_message_quotes_the_file_name() {
+        let d = Downloaded {
+            upload_id: 1,
+            path: "/tmp/x\".pdf".into(),
+            file_name: "x\".pdf".into(),
+            size_bytes: 3,
+            content_type: None,
+        };
+        assert_eq!(
+            download_message(&d),
+            r#"Saved "x\".pdf" (3 bytes) to "/tmp/x\".pdf"."#
+        );
     }
 
     #[test]

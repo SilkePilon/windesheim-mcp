@@ -15,7 +15,7 @@ use wh_ans::{AnsClient, Phase};
 use crate::DynStore;
 use crate::ans_output::{
     AssignmentOut, AssignmentsOutput, CoursesOutput, DownloadOutput, ResultOutput, SubmitOutput,
-    UploadOutput, WriteState, quoted, submit_summary, upload_summary,
+    UploadOutput, WriteState, download_message, quoted, submit_summary, upload_summary,
 };
 use crate::server::WhServer;
 use crate::writes::{WriteTexts, Written};
@@ -262,10 +262,7 @@ impl WhServer {
             link = link.with_mime_type(ct.clone());
         }
         let out = DownloadOutput {
-            message: format!(
-                "Saved {} ({} bytes) to {}.",
-                file.file_name, file.size_bytes, file.path
-            ),
+            message: download_message(&file),
             file,
             uri,
             notice,

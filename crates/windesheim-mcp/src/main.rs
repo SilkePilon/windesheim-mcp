@@ -266,6 +266,30 @@ mod tests {
     }
 
     #[test]
+    fn ans_text_cannot_steer_the_terminal() {
+        use wh_ans::{AssignmentResult, Course, ResultState, Upload};
+        let out = ans::render_courses(&[Course {
+            id: 1,
+            name: "Evil\u{1b}[2J\nCourse\u{202e}".into(),
+        }]);
+        assert_eq!(out, "         1  Evil [2J Course \n");
+        let r = AssignmentResult {
+            assignment_id: 1,
+            title: "T".into(),
+            state: ResultState::Open,
+            uploads: vec![Upload {
+                upload_id: 2,
+                name: "a\rb.pdf".into(),
+                uploaded_at: None,
+            }],
+            result: None,
+            landing: None,
+        };
+        let out = ans::render_result(&r, "\"T\u{7}\" is open.");
+        assert_eq!(out, "\"T \" is open.\n  uploaded         2  a b.pdf\n");
+    }
+
+    #[test]
     fn renders_ans_courses_and_assignments() {
         use wh_ans::{Assignment, Course, Phase};
         assert_eq!(
