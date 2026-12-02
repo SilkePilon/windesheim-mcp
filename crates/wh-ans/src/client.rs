@@ -50,6 +50,7 @@ macro_rules! ans_try {
         }
     };
 }
+pub(crate) use ans_try;
 
 pub struct AnsClient<S: SecretStore + 'static> {
     manager: Arc<SessionManager<S>>,
@@ -133,6 +134,16 @@ impl<S: SecretStore + 'static> AnsClient<S> {
         Fut: Future<Output = Step<T>>,
     {
         let (result, renewal) = self.manager.with_session(Source::Ans, f).await?;
+        Ok(Answer { result, renewal })
+    }
+
+    /// Run `f` with [`SessionManager::with_session_once`] (writes: never repeated).
+    pub(crate) async fn write<T, F, Fut>(&self, f: F) -> Outcome<T>
+    where
+        F: FnMut(Site) -> Fut,
+        Fut: Future<Output = Step<T>>,
+    {
+        let (result, renewal) = self.manager.with_session_once(Source::Ans, f).await?;
         Ok(Answer { result, renewal })
     }
 

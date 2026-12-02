@@ -475,3 +475,11 @@ fn levels_nested_in_a_wrapper_are_found() {
 fn a_none_of_the_above_level_without_points_is_an_error() {
     assert!(parse::grading(&broken_grading("<div>0 ptn</div>", "")).is_err());
 }
+
+#[test]
+fn an_upload_form_needs_the_csrf_token() {
+    let html = fixture("uploads_open.html")
+        .replace(r#"<meta name="csrf-token""#, r#"<meta name="x-token""#);
+    let err = parse::uploads(&html).unwrap_err();
+    assert!(err.missing.contains("csrf-token"), "{err}");
+}

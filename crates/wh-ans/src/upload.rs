@@ -1,0 +1,420 @@
+//! Upload and submit, the way Ans' own uploads page does it (its Dropzone script):
+//!
+//! 1. The uploads page has a signed OpenStack Swift form post to the object store
+//!    (`form[data-js-dropzone]`) and Ans' CSRF token (`<meta name="csrf-token">`).
+//! 2. The file goes to the object store as `multipart/form-data`: the form's hidden fields in
+//!    document order, then `file`, named `<upload time>/<name without diacritics>`.
+//! 3. `POST /uploads` tells Ans about it: `upload[assignment_id|result_id|type]` (the form's
+//!    `data-params`), `upload[bucket|file_name|key|file_size|file_content_type]` and `uuid`, with
+//!    `X-CSRF-Token` and `X-Requested-With`, like Rails UJS.
+//! 4. The uploads page is read again: the new file must be listed.
+//!
+//! Submitting posts the page's `…/ready` form with its own `authenticity_token`, then reads the
+//! page again: it must show `Ingeleverd`.
+//!
+//! Previews (`plan_*`) only read. The writes run once ([`SessionManager::with_session_once`]): when
+//! Ans had ended the session, the session is renewed and the write is not repeated.
+//!
+//! [`SessionManager::with_session_once`]: wh_session::SessionManager::with_session_once
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use reqwest::multipart::{Form, Part};
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
+use url::Url;
+use wh_http::{HttpError, Page, safe_url};
+use wh_session::{Renewal, SecretStore, SessionError, Site};
+
+use crate::client::{AnsClient, Answer, Outcome, Step, ans_try, ans_url, checked, get};
+use crate::error::AnsError;
+use crate::model::{
+    Dropzone, SubmitDone, SubmitPlan, UploadDone, UploadPlan, UploadState, UploadsPage,
+};
+use crate::{parse, when};
+
+/// Ans' own Dropzone allows an hour per upload.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(3600);
+/// What Rails UJS sends for `dataType: "script"`.
+const ACCEPT_SCRIPT: &str = "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript, */*; q=0.01";
+
+/// The name Dropzone gives the object: diacritics removed (NFKD without combining marks) and,
+/// when the form asks for it, the upload time in front (`2026-12-01T08:14:18.123Z/verslag.pdf`).
+pub fn object_file_name(name: &str, with_timestamp: bool, unix_millis: u64) -> String {
+    let plain: String = name.nfkd().filter(|c| !is_combining_mark(*c)).collect();
+    if with_timestamp {
+        format!("{}/{plain}", when::utc_millis(unix_millis))
+    } else {
+        plain
+    }
+}
+
+/// The object key Ans records: the form action's path without the leading `/` and the
+/// `<bucket>/` prefix, plus the object's file name.
+pub fn object_key(action: &str, bucket: &str, object_name: &str) -> Option<String> {
+    let url = Url::parse(action).ok()?;
+    let path = url.path().trim_start_matches('/');
+    Some(format!(
+        "{}{object_name}",
+        path.replacen(&format!("{bucket}/"), "", 1)
+    ))
+}
+
+/// A random UUID v4, like Dropzone's `file.upload.uuid`.
+fn uuid_v4() -> String {
+    let mut b = [0u8; 16];
+    rand::fill(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// The local file: absolute path, name, size and modification time (Unix seconds).
+fn local_file(path: &Path) -> Result<(PathBuf, String, u64, u64), AnsError> {
+    let abs = std::fs::canonicalize(path)
+        .map_err(|e| AnsError::Refused(format!("cannot read {}: {e}", path.display())))?;
+    let meta = std::fs::metadata(&abs)
+        .map_err(|e| AnsError::Refused(format!("cannot read {}: {e}", abs.display())))?;
+    if !meta.is_file() {
+        return Err(AnsError::Refused(format!(
+            "{} is not a file",
+            abs.display()
+        )));
+    }
+    let name = abs
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| AnsError::Refused(format!("{} has no file name", abs.display())))?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    Ok((abs, name, meta.len(), modified))
+}
+
+/// The page's upload form, when an upload of `name` (`size` bytes) is possible.
+fn upload_form<'p>(page: &'p UploadsPage, name: &str, size: u64) -> Result<&'p Dropzone, AnsError> {
+    if page.state == UploadState::Submitted {
+        return Err(AnsError::Refused(format!(
+            "\"{}\" is already submitted; Ans takes no more files",
+            page.title
+        )));
+    }
+    let dz = page.dropzone.as_ref().ok_or_else(|| {
+        AnsError::Refused(format!("Ans shows no upload button for \"{}\"", page.title))
+    })?;
+    let ext = name.rfind('.').map(|i| name[i..].to_lowercase());
+    if let Some(ext) = ext.filter(|e| dz.blocked_extensions.contains(e)) {
+        return Err(AnsError::Refused(format!(
+            "Ans does not accept {ext} files"
+        )));
+    }
+    if let Some(limit) = dz.size_limit_mb
+        && size > limit * 1024 * 1024
+    {
+        return Err(AnsError::Refused(format!(
+            "the file is {size} bytes; Ans accepts at most {limit} MiB"
+        )));
+    }
+    Ok(dz)
+}
+
+/// What `ans_submit` needs on the page: open, at least one file, the button enabled.
+fn submit_form(page: &UploadsPage) -> Result<&crate::model::ReadyForm, AnsError> {
+    if page.state == UploadState::Submitted {
+        return Err(AnsError::Refused(format!(
+            "\"{}\" is already submitted",
+            page.title
+        )));
+    }
+    if page.uploads.is_empty() {
+        return Err(AnsError::Refused(format!(
+            "\"{}\" has no uploaded file yet: upload one with `ans_upload` first",
+            page.title
+        )));
+    }
+    let ready = page.ready.as_ref().ok_or_else(|| {
+        AnsError::Refused(format!("Ans shows no submit button for \"{}\"", page.title))
+    })?;
+    if !ready.enabled {
+        return Err(AnsError::Refused(format!(
+            "Ans shows the submit button of \"{}\" disabled",
+            page.title
+        )));
+    }
+    Ok(ready)
+}
+
+async fn into_page(resp: reqwest::Response) -> Result<Page, SessionError> {
+    let url = resp.url().clone();
+    let status = resp.status().as_u16();
+    let body = resp.text().await.map_err(HttpError::from)?;
+    Ok(Page { url, status, body })
+}
+
+impl<S: SecretStore + 'static> AnsClient<S> {
+    /// The assignment's uploads page, reached through Ans' routing link.
+    async fn uploads_page(&self, site: &Site, assignment_id: u64) -> Step<UploadsPage> {
+        let page = ans_try!(get(site, &format!("/routing/assignments/{assignment_id}")).await?);
+        if !page.url.path().ends_with("/uploads") {
+            return Ok(Err(AnsError::Refused(format!(
+                "assignment {assignment_id} has no uploads page (Ans opens {})",
+                page.url.path()
+            ))));
+        }
+        Ok(self.parsed(&page, parse::uploads(&page.body)))
+    }
+
+    /// Preview of an upload: checks the file and the assignment, sends nothing.
+    pub async fn plan_upload(&self, assignment_id: u64, path: &Path) -> Outcome<UploadPlan> {
+        let (abs, name, size, modified) = match local_file(path) {
+            Ok(file) => file,
+            Err(e) => {
+                return Ok(Answer {
+                    result: Err(e),
+                    renewal: Renewal::None,
+                });
+            }
+        };
+        let (abs, name) = (&abs, &name);
+        self.read(move |site| async move {
+            let page = ans_try!(self.uploads_page(&site, assignment_id).await?);
+            ans_try!(upload_form(&page, name, size));
+            Ok(Ok(UploadPlan {
+                assignment_id,
+                title: page.title,
+                path: abs.to_string_lossy().into_owned(),
+                file_name: name.clone(),
+                size_bytes: size,
+                modified,
+                existing: page.uploads,
+            }))
+        })
+        .await
+    }
+
+    /// Upload the file of `plan` (once; see the module docs). The file must be unchanged since
+    /// the preview.
+    pub async fn upload(&self, plan: &UploadPlan) -> Outcome<UploadDone> {
+        self.write(move |site| async move {
+            let page = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
+            let dz = ans_try!(upload_form(&page, &plan.file_name, plan.size_bytes));
+            match local_file(Path::new(&plan.path)) {
+                Ok((_, _, size, modified))
+                    if size == plan.size_bytes && modified == plan.modified => {}
+                Ok(_) => {
+                    return Ok(Err(AnsError::Refused(format!(
+                        "{} changed since the preview; nothing was uploaded",
+                        plan.path
+                    ))));
+                }
+                Err(e) => return Ok(Err(e)),
+            }
+            // the parser requires the token with an upload form
+            let csrf = page
+                .csrf_token
+                .as_ref()
+                .map(|t| t.0.clone())
+                .unwrap_or_default();
+            let bucket = dz.field("bucket").unwrap_or_default().to_owned();
+            let millis = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let object_name = object_file_name(&plan.file_name, dz.with_timestamp, millis);
+            let Some(key) = object_key(&dz.action, &bucket, &object_name) else {
+                return Ok(Err(AnsError::SiteChanged {
+                    page: "uploads",
+                    detail: "the upload form's action is not a URL".into(),
+                    url: String::new(),
+                    dump: None,
+                }));
+            };
+            let mime = mime_guess::from_path(&plan.path).first_raw().unwrap_or("");
+
+            // 2. the object store
+            let file = match tokio::fs::File::open(&plan.path).await {
+                Ok(f) => f,
+                Err(e) => return Ok(Err(AnsError::Io(format!("{}: {e}", plan.path)))),
+            };
+            let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file));
+            let part = Part::stream_with_length(body, plan.size_bytes)
+                .file_name(object_name.clone())
+                .mime_str(if mime.is_empty() {
+                    "application/octet-stream"
+                } else {
+                    mime
+                })
+                .map_err(HttpError::from)?;
+            let mut form = Form::new();
+            for (name, value) in &dz.fields {
+                form = form.text(name.clone(), value.0.clone());
+            }
+            let form = form.part("file", part);
+            let stored = site
+                .http
+                .client()
+                .post(&dz.action)
+                .multipart(form)
+                .timeout(UPLOAD_TIMEOUT)
+                .send()
+                .await
+                .map_err(HttpError::from)?;
+            if !stored.status().is_success() {
+                return Ok(Err(AnsError::Upstream {
+                    status: stored.status().as_u16(),
+                    url: safe_url(stored.url()),
+                }));
+            }
+
+            // 3. tell Ans
+            let mut fields: Vec<(String, String)> = dz
+                .params
+                .iter()
+                .map(|(k, v)| (format!("upload[{k}]"), v.clone()))
+                .collect();
+            fields.extend([
+                ("upload[bucket]".to_owned(), bucket),
+                ("upload[file_name]".to_owned(), plan.file_name.clone()),
+                ("upload[key]".to_owned(), key),
+                ("upload[file_size]".to_owned(), plan.size_bytes.to_string()),
+                ("upload[file_content_type]".to_owned(), mime.to_owned()),
+                ("uuid".to_owned(), uuid_v4()),
+            ]);
+            let target = ans_try!(ans_url(
+                &site,
+                dz.upload_url.as_deref().unwrap_or("/uploads")
+            ));
+            let resp = site
+                .http
+                .client()
+                .post(target)
+                .header("X-CSRF-Token", csrf)
+                .header("X-Requested-With", "XMLHttpRequest")
+                .header("Accept", ACCEPT_SCRIPT)
+                .form(&fields)
+                .send()
+                .await
+                .map_err(HttpError::from)?;
+            ans_try!(checked(&site, into_page(resp).await?)?);
+
+            // 4. listed?
+            let after = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
+            let new = after.uploads.iter().find(|u| {
+                u.name == plan.file_name && !page.uploads.iter().any(|p| p.upload_id == u.upload_id)
+            });
+            Ok(match new {
+                Some(upload) => Ok(UploadDone {
+                    upload: upload.clone(),
+                    uploads: after.uploads.clone(),
+                }),
+                None => Err(AnsError::Unconfirmed(format!(
+                    "the object store and Ans accepted {}, but Ans does not list it; check with \
+                     `ans_result`",
+                    plan.file_name
+                ))),
+            })
+        })
+        .await
+    }
+
+    /// Preview of a submit: the files that would be submitted; sends nothing.
+    pub async fn plan_submit(&self, assignment_id: u64) -> Outcome<SubmitPlan> {
+        self.read(move |site| async move {
+            let page = ans_try!(self.uploads_page(&site, assignment_id).await?);
+            ans_try!(submit_form(&page));
+            Ok(Ok(SubmitPlan {
+                assignment_id,
+                title: page.title,
+                uploads: page.uploads,
+            }))
+        })
+        .await
+    }
+
+    /// Submit the assignment of `plan` (once; definitive in Ans). The files on Ans must be
+    /// exactly those of the preview.
+    pub async fn submit(&self, plan: &SubmitPlan) -> Outcome<SubmitDone> {
+        self.write(move |site| async move {
+            let page = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
+            let ready = ans_try!(submit_form(&page));
+            let now = SubmitPlan {
+                assignment_id: plan.assignment_id,
+                title: page.title.clone(),
+                uploads: page.uploads.clone(),
+            };
+            if now.fingerprint() != plan.fingerprint() {
+                return Ok(Err(AnsError::Refused(
+                    "the files on Ans changed since the preview; nothing was submitted".into(),
+                )));
+            }
+            let target = ans_try!(ans_url(&site, &ready.action));
+            let fields = [("authenticity_token".to_owned(), ready.token.0.clone())];
+            let answer = site.http.post_form(&target, &fields).await?;
+            ans_try!(checked(&site, answer)?);
+            let after = ans_try!(self.uploads_page(&site, plan.assignment_id).await?);
+            Ok(if after.state == UploadState::Submitted {
+                Ok(SubmitDone {
+                    assignment_id: plan.assignment_id,
+                    title: after.title,
+                    uploads: after.uploads,
+                })
+            } else {
+                Err(AnsError::Unconfirmed(format!(
+                    "Ans accepted the request, but does not show \"{}\" as submitted; check with \
+                     `ans_result`",
+                    plan.title
+                )))
+            })
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn object_names_like_dropzone() {
+        assert_eq!(
+            object_file_name("Café verslag.pdf", true, 1_796_112_858_123),
+            "2026-12-01T08:14:18.123Z/Cafe verslag.pdf"
+        );
+        assert_eq!(object_file_name("naïef.docx", false, 0), "naief.docx");
+    }
+
+    #[test]
+    fn object_keys_like_dropzone() {
+        assert_eq!(
+            object_key(
+                "https://x.objectstore.eu/ans/178-716245-1947976/00000000-0000-4000-8000-000000000001/",
+                "ans",
+                "2026-12-01T08:14:18.123Z/verslag.pdf"
+            )
+            .as_deref(),
+            Some(
+                "178-716245-1947976/00000000-0000-4000-8000-000000000001/2026-12-01T08:14:18.123Z/verslag.pdf"
+            )
+        );
+        assert_eq!(object_key("not a url", "ans", "x"), None);
+    }
+
+    #[test]
+    fn uuids_are_version_4() {
+        let u = uuid_v4();
+        assert_eq!(u.len(), 36);
+        assert_eq!(&u[14..15], "4");
+        assert!(matches!(&u[19..20], "8" | "9" | "a" | "b"), "{u}");
+        assert_ne!(u, uuid_v4());
+    }
+}

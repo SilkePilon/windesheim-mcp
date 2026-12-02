@@ -371,3 +371,61 @@ pub struct Downloaded {
     pub size_bytes: u64,
     pub content_type: Option<String>,
 }
+
+/// What `ans_upload` will do (shown to the student before anything is sent).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UploadPlan {
+    pub assignment_id: u64,
+    pub title: String,
+    /// Absolute path of the local file.
+    pub path: String,
+    /// The name Ans will list.
+    pub file_name: String,
+    pub size_bytes: u64,
+    /// Modification time (Unix seconds): a file changed after the preview is not uploaded.
+    pub modified: u64,
+    /// Files already on the uploads page.
+    pub existing: Vec<Upload>,
+}
+
+impl UploadPlan {
+    /// The exact action, to bind a confirmation to.
+    pub fn fingerprint(&self) -> String {
+        format!(
+            "upload\n{}\n{}\n{}\n{}",
+            self.assignment_id, self.path, self.size_bytes, self.modified
+        )
+    }
+}
+
+/// What `ans_submit` will do: submit the assignment with exactly these files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubmitPlan {
+    pub assignment_id: u64,
+    pub title: String,
+    pub uploads: Vec<Upload>,
+}
+
+impl SubmitPlan {
+    /// The exact action (assignment and the ids of its files), to bind a confirmation to.
+    pub fn fingerprint(&self) -> String {
+        let mut ids: Vec<u64> = self.uploads.iter().map(|u| u.upload_id).collect();
+        ids.sort_unstable();
+        format!("submit\n{}\n{ids:?}", self.assignment_id)
+    }
+}
+
+/// A finished upload: the new file and everything now on the uploads page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UploadDone {
+    pub upload: Upload,
+    pub uploads: Vec<Upload>,
+}
+
+/// A finished submit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubmitDone {
+    pub assignment_id: u64,
+    pub title: String,
+    pub uploads: Vec<Upload>,
+}

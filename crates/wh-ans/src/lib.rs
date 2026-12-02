@@ -6,6 +6,7 @@ pub mod download;
 pub mod error;
 pub mod model;
 pub mod parse;
+pub mod upload;
 pub mod when;
 
 pub use client::{AnsClient, Answer, Outcome, UNIVERSITY};

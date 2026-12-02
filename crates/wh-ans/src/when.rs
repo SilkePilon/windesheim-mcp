@@ -142,6 +142,20 @@ pub fn amsterdam_local(unix: i64) -> String {
     )
 }
 
+/// UTC with milliseconds, as JavaScript's `Date.toJSON()` (`2026-12-01T08:14:18.123Z`).
+pub fn utc_millis(unix_millis: u64) -> String {
+    let secs = (unix_millis / 1000) as i64;
+    let (y, m, d) = civil(secs.div_euclid(86_400));
+    let s = secs.rem_euclid(86_400);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
+        s / 3600,
+        s % 3600 / 60,
+        s % 60,
+        unix_millis % 1000
+    )
+}
+
 /// The current local Dutch time, in the format of [`span`].
 pub fn amsterdam_now() -> String {
     let unix = std::time::SystemTime::now()
@@ -203,6 +217,12 @@ mod tests {
     fn local_time_rolls_over_the_year() {
         let unix = days_from_civil(2026, 12, 31) * 86_400 + 23 * 3600 + 30 * 60;
         assert_eq!(amsterdam_local(unix), "2027-01-01T00:30");
+    }
+
+    #[test]
+    fn utc_like_javascript() {
+        assert_eq!(utc_millis(1_796_112_858_123), "2026-12-01T08:14:18.123Z");
+        assert_eq!(utc_millis(0), "1970-01-01T00:00:00.000Z");
     }
 
     #[test]

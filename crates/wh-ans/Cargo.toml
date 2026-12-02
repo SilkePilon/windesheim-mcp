@@ -13,6 +13,11 @@ wh-session.workspace = true
 url.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util"] }
 percent-encoding.workspace = true
+reqwest.workspace = true
+tokio-util.workspace = true
+mime_guess.workspace = true
+unicode-normalization.workspace = true
+rand.workspace = true
 scraper.workspace = true
 regex.workspace = true
 serde.workspace = true
@@ -23,6 +28,7 @@ thiserror.workspace = true
 [dev-dependencies]
 wiremock.workspace = true
 tempfile.workspace = true
+url.workspace = true
 tokio = { workspace = true, features = ["net"] }
 
 [lints]

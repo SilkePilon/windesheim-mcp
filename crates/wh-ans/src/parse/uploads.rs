@@ -85,6 +85,13 @@ pub fn uploads(html: &str) -> Result<UploadsPage, ParseError> {
         .next()
         .and_then(|m| m.value().attr("content"))
         .map(|v| Secret(v.to_owned()));
+    if dropzone.is_some() && csrf_token.is_none() {
+        // Ans' script sends it with the upload notice
+        return Err(ParseError::new(
+            PAGE,
+            "an upload form without <meta name=csrf-token>",
+        ));
+    }
     Ok(UploadsPage {
         assignment_id,
         title,

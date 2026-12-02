@@ -23,12 +23,15 @@ wh-session = { path = "crates/wh-session" }
 wh-ans = { path = "crates/wh-ans" }
 wh-mcp = { path = "crates/wh-mcp" }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "time", "sync"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "cookies", "form", "json", "query"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "cookies", "form", "json", "query", "multipart", "stream"] }
 reqwest_cookie_store = "0.10"
 cookie_store = "0.22"
 scraper = "0.29"
 regex = "1"
 percent-encoding = "2"
+mime_guess = "2"
+unicode-normalization = "0.1"
+tokio-util = { version = "0.7", features = ["io"] }
 url = { version = "2.5", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

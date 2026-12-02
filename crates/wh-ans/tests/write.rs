@@ -1,0 +1,474 @@
+//! Upload and submit against wiremock only. No automated test ever sends a write request to Ans
+//! itself (the endpoints below are the mock server's).
+
+mod common;
+
+use common::{client, fixture, hits, redirect, silent_relogin};
+use wh_ans::AnsError;
+use wh_session::SessionError;
+use wiremock::matchers::{header, method, path};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+const UPLOADS: &str = "/universities/178/courses/716245/assignments/1947976/uploads";
+const OBJECT: &str = "/ans/178-716245-1947976/00000000-0000-4000-8000-000000000001/";
+const READY: &str = "/universities/178/courses/716245/assignments/1947976/results/10000002/ready";
+
+/// The routing link of DP19 leads to its uploads page, which shows `first` `times` times, then
+/// `after`.
+async fn uploads_page(server: &MockServer, first: String, times: u64, after: String) {
+    Mock::given(method("GET"))
+        .and(path("/routing/assignments/1947976"))
+        .respond_with(redirect(UPLOADS))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(UPLOADS))
+        .respond_with(common::html(first))
+        .up_to_n_times(times)
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(UPLOADS))
+        .respond_with(common::html(after))
+        .with_priority(2)
+        .mount(server)
+        .await;
+}
+
+/// `uploads_ready.html` listing `name` as its uploaded file.
+fn ready_with(base: &str, name: &str) -> String {
+    fixture("uploads_ready.html", base).replace("concept-versie.pdf", name)
+}
+
+/// `uploads_ready.html` after submitting: the submit form replaced by Ans' "Ingeleverd" button.
+fn submitted(base: &str) -> String {
+    let page = fixture("uploads_ready.html", base);
+    let start = page.find(r#"<form class="mt-3" method="post""#).unwrap();
+    let end = start + page[start..].find("</form>").unwrap() + "</form>".len();
+    format!(
+        "{}<button type=\"button\" class=\"button-secondary mt-3\" disabled>Ingeleverd</button>{}",
+        &page[..start],
+        &page[end..]
+    )
+}
+
+async fn mount_store_and_ans(server: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path(OBJECT))
+        .respond_with(ResponseTemplate::new(201))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/uploads"))
+        .and(header("x-csrf-token", "CSRF-META-TOKEN"))
+        .and(header("x-requested-with", "XMLHttpRequest"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/javascript")
+                .set_body_string("/* turbo */"),
+        )
+        .mount(server)
+        .await;
+}
+
+fn local_file(dir: &std::path::Path, name: &str, body: &[u8]) -> std::path::PathBuf {
+    let p = dir.join(name);
+    std::fs::write(&p, body).unwrap();
+    p
+}
+
+async fn requests(server: &MockServer, m: &str, at: &str) -> Vec<Request> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method.as_str() == m && r.url.path() == at)
+        .collect()
+}
+
+#[tokio::test]
+async fn an_upload_goes_to_the_object_store_and_is_announced_to_ans() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    // the preview and the upload see the empty page; the check afterwards sees the file
+    uploads_page(
+        &server,
+        fixture("uploads_open.html", &base),
+        2,
+        ready_with(&base, "verslag.pdf"),
+    )
+    .await;
+    mount_store_and_ans(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"%PDF synthetic");
+    let c = client(&server, dir.path());
+
+    let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    assert_eq!(
+        plan.title,
+        "Zwolle - Infrastructuur - DP19 - Simulatie Packet Tracer"
+    );
+    assert_eq!(plan.file_name, "verslag.pdf");
+    assert_eq!(plan.size_bytes, 14);
+    assert!(plan.existing.is_empty());
+    // the preview sent nothing
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method.as_str() == "GET")
+    );
+
+    let done = c.upload(&plan).await.unwrap().result.unwrap();
+    assert_eq!(done.upload.upload_id, 30000002);
+    assert_eq!(done.upload.name, "verslag.pdf");
+
+    let store = requests(&server, "POST", OBJECT).await;
+    assert_eq!(store.len(), 1);
+    let body = String::from_utf8_lossy(&store[0].body).into_owned();
+    // the form's hidden fields in order, then the file
+    let order: Vec<usize> = [
+        "name=\"redirect\"",
+        "name=\"max_file_size\"",
+        "name=\"max_file_count\"",
+        "name=\"expires\"",
+        "name=\"bucket\"",
+        "name=\"signature\"\r\n\r\nSIGNATURE-REDACTED",
+        "name=\"file\"; filename=\"20",
+    ]
+    .iter()
+    .map(|needle| {
+        body.find(needle)
+            .unwrap_or_else(|| panic!("{needle} missing in {body}"))
+    })
+    .collect();
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+    assert!(
+        body.contains("Z/verslag.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF synthetic"),
+        "{body}"
+    );
+
+    let notice = requests(&server, "POST", "/uploads").await;
+    assert_eq!(notice.len(), 1);
+    let form: Vec<(String, String)> = url::form_urlencoded::parse(&notice[0].body)
+        .into_owned()
+        .collect();
+    let value = |k: &str| {
+        form.iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_else(|| panic!("{k}: {form:?}"))
+    };
+    assert_eq!(value("upload[assignment_id]"), "1947976");
+    assert_eq!(value("upload[result_id]"), "10000002");
+    assert_eq!(value("upload[type]"), "StudentUpload");
+    assert_eq!(value("upload[bucket]"), "ans");
+    assert_eq!(value("upload[file_name]"), "verslag.pdf");
+    assert_eq!(value("upload[file_size]"), "14");
+    assert_eq!(value("upload[file_content_type]"), "application/pdf");
+    let key = value("upload[key]");
+    assert!(
+        key.starts_with("178-716245-1947976/00000000-0000-4000-8000-000000000001/20")
+            && key.ends_with("Z/verslag.pdf"),
+        "{key}"
+    );
+    assert_eq!(value("uuid").len(), 36);
+    // the object store first, then Ans
+    let all = server.received_requests().await.unwrap();
+    let pos = |p: &str| {
+        all.iter()
+            .position(|r| r.method.as_str() == "POST" && r.url.path() == p)
+            .unwrap()
+    };
+    assert!(pos(OBJECT) < pos("/uploads"));
+}
+
+#[tokio::test]
+async fn previews_refuse_what_ans_would_refuse_and_send_nothing() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/routing/assignments/1947974"))
+        .respond_with(redirect(
+            "/universities/178/courses/716245/assignments/1947974/uploads",
+        ))
+        .mount(&server)
+        .await;
+    common::page(
+        &server,
+        "/universities/178/courses/716245/assignments/1947974/uploads",
+        fixture("uploads_submitted.html", &base),
+    )
+    .await;
+    uploads_page(
+        &server,
+        fixture("uploads_open.html", &base),
+        1,
+        fixture("uploads_open.html", &base),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = client(&server, dir.path());
+    let pdf = local_file(dir.path(), "a.pdf", b"x");
+    let exe = local_file(dir.path(), "tool.EXE", b"x");
+
+    let err = c
+        .plan_upload(1947974, &pdf)
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains("already submitted")),
+        "{err}"
+    );
+    let err = c
+        .plan_upload(1947976, &exe)
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains(".exe")),
+        "{err}"
+    );
+    let err = c
+        .plan_upload(1947976, &dir.path().join("missing.pdf"))
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains("missing.pdf")),
+        "{err}"
+    );
+    let err = c.plan_submit(1947976).await.unwrap().result.unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains("no uploaded file")),
+        "{err}"
+    );
+    let err = c.plan_submit(1947974).await.unwrap().result.unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains("already submitted")),
+        "{err}"
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method.as_str() == "GET")
+    );
+}
+
+#[tokio::test]
+async fn a_file_changed_after_the_preview_is_not_uploaded() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    uploads_page(
+        &server,
+        fixture("uploads_open.html", &base),
+        1,
+        fixture("uploads_open.html", &base),
+    )
+    .await;
+    mount_store_and_ans(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"first");
+    let c = client(&server, dir.path());
+    let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    std::fs::write(&file, b"second version").unwrap();
+    let err = c.upload(&plan).await.unwrap().result.unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains("changed")),
+        "{err}"
+    );
+    assert_eq!(requests(&server, "POST", OBJECT).await.len(), 0);
+}
+
+#[tokio::test]
+async fn an_upload_ans_does_not_list_is_unconfirmed() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    uploads_page(
+        &server,
+        fixture("uploads_open.html", &base),
+        1,
+        fixture("uploads_open.html", &base),
+    )
+    .await;
+    mount_store_and_ans(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"x");
+    let c = client(&server, dir.path());
+    let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    let err = c.upload(&plan).await.unwrap().result.unwrap_err();
+    assert!(matches!(err, AnsError::Unconfirmed(_)), "{err}");
+}
+
+#[tokio::test]
+async fn an_object_store_error_stops_before_ans_is_told() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    uploads_page(
+        &server,
+        fixture("uploads_open.html", &base),
+        1,
+        fixture("uploads_open.html", &base),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(OBJECT))
+        .respond_with(ResponseTemplate::new(401).set_body_string("FormPost: Invalid Signature"))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = local_file(dir.path(), "verslag.pdf", b"x");
+    let c = client(&server, dir.path());
+    let plan = c.plan_upload(1947976, &file).await.unwrap().result.unwrap();
+    let err = c.upload(&plan).await.unwrap().result.unwrap_err();
+    assert!(
+        matches!(err, AnsError::Upstream { status: 401, .. }),
+        "{err}"
+    );
+    assert_eq!(requests(&server, "POST", "/uploads").await.len(), 0);
+}
+
+#[tokio::test]
+async fn a_write_after_ans_ended_the_session_is_not_repeated() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    // the preview works; then the student logs in to Ans in the browser
+    Mock::given(method("GET"))
+        .and(path("/routing/assignments/1947976"))
+        .respond_with(redirect("/users/sign_in?reason=session_limited"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    uploads_page(
+        &server,
+        fixture("uploads_ready.html", &base),
+        1,
+        fixture("uploads_ready.html", &base),
+    )
+    .await;
+    silent_relogin(&server).await;
+    Mock::given(method("POST"))
+        .and(path(READY))
+        .respond_with(redirect(UPLOADS))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = client(&server, dir.path());
+    let plan = wh_ans::SubmitPlan {
+        assignment_id: 1947976,
+        title: "Zwolle - Infrastructuur - DP19 - Simulatie Packet Tracer".into(),
+        uploads: vec![wh_ans::Upload {
+            upload_id: 30000002,
+            name: "concept-versie.pdf".into(),
+            uploaded_at: None,
+        }],
+    };
+    let err = c.submit(&plan).await.unwrap_err();
+    assert!(
+        matches!(err.root(), SessionError::SessionRenewed),
+        "{err:?}"
+    );
+    assert_eq!(err.renewal(), wh_session::Renewal::SilentAnsRelogin);
+    assert_eq!(hits(&server, "/saml/surf/index").await, 1);
+    assert_eq!(requests(&server, "POST", READY).await.len(), 0);
+}
+
+#[tokio::test]
+async fn submit_posts_the_ready_form_and_checks_the_result() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let ready = fixture("uploads_ready.html", &base);
+    Mock::given(method("GET"))
+        .and(path("/routing/assignments/1947976"))
+        .respond_with(redirect(UPLOADS))
+        .mount(&server)
+        .await;
+    // the page shows the file until the submit, then "Ingeleverd"
+    Mock::given(method("GET"))
+        .and(path(UPLOADS))
+        .respond_with(common::html(ready))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(UPLOADS))
+        .respond_with(common::html(submitted(&base)))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(READY))
+        .respond_with(redirect(UPLOADS))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = client(&server, dir.path());
+    let plan = c.plan_submit(1947976).await.unwrap().result.unwrap();
+    assert_eq!(plan.uploads.len(), 1);
+    assert_eq!(plan.uploads[0].name, "concept-versie.pdf");
+    let done = c.submit(&plan).await.unwrap().result.unwrap();
+    assert_eq!(done.assignment_id, 1947976);
+    assert_eq!(done.uploads.len(), 1);
+    let posts = requests(&server, "POST", READY).await;
+    assert_eq!(posts.len(), 1);
+    assert_eq!(
+        String::from_utf8_lossy(&posts[0].body),
+        "authenticity_token=READY-FORM-TOKEN"
+    );
+}
+
+#[tokio::test]
+async fn submit_refuses_when_the_files_changed_and_reports_an_unconfirmed_submit() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    // the preview sees concept-versie.pdf; by the submit another file has replaced it
+    uploads_page(
+        &server,
+        fixture("uploads_ready.html", &base),
+        1,
+        ready_with(&base, "ander.pdf").replace("30000002", "30000003"),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(READY))
+        .respond_with(redirect(UPLOADS))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = client(&server, dir.path());
+    let plan = c.plan_submit(1947976).await.unwrap().result.unwrap();
+    let err = c.submit(&plan).await.unwrap().result.unwrap_err();
+    assert!(
+        matches!(err, AnsError::Refused(ref m) if m.contains("changed")),
+        "{err}"
+    );
+    assert_eq!(requests(&server, "POST", READY).await.len(), 0);
+
+    // the same files, but Ans still shows the submit button afterwards
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let page = fixture("uploads_ready.html", &base);
+    uploads_page(&server, page.clone(), 1, page).await;
+    Mock::given(method("POST"))
+        .and(path(READY))
+        .respond_with(redirect(UPLOADS))
+        .mount(&server)
+        .await;
+    let c = client(&server, dir.path());
+    let plan = c.plan_submit(1947976).await.unwrap().result.unwrap();
+    let err = c.submit(&plan).await.unwrap().result.unwrap_err();
+    assert!(matches!(err, AnsError::Unconfirmed(_)), "{err}");
+}
