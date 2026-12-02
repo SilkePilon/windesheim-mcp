@@ -6,7 +6,8 @@
 # 1. pack: downloads the release's binaries, packs one .mcpb per platform with the official CLI
 #    (macOS: one universal binary from both architectures), uploads them and their .sha256 to
 #    the release, and writes server.json with the URLs and sha256 of these bundles.
-# 2. registry: publishes that server.json to the MCP Registry with mcp-publisher (GitHub OIDC).
+# 2. registry: publishes that server.json to the MCP Registry with mcp-publisher (GitHub OIDC),
+#    for stable tags only; a pre-release gets the GitHub Release and the bundles, no registry entry.
 name: MCP bundles
 
 on:
@@ -28,7 +29,6 @@ jobs:
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ fromJson(inputs.plan).announcement_tag }}
     steps:
       - uses: actions/checkout@v6
@@ -38,6 +38,8 @@ jobs:
         with:
           node-version: "lts/*"
       - name: Download the release binaries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p dl bin
@@ -69,7 +71,9 @@ jobs:
       - name: Write server.json
         run: mcpb/server-json.sh "$TAG" out > out/server.json && cat out/server.json
       - name: Upload the bundles to the release
-        run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber out/*.mcpb out/*.mcpb.sha256
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" out/*.mcpb out/*.mcpb.sha256
       - uses: actions/upload-artifact@v7
         with:
           name: mcp-server-json
@@ -77,6 +81,8 @@ jobs:
 
   registry:
     needs: pack
+    # stable tags only (v2.0.0, not v2.0.0-alpha.1)
+    if: ${{ !fromJson(inputs.plan).announcement_is_prerelease }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -324,17 +324,18 @@ default, write tools always confirmed.
   `platform_overrides`), `user_config` `student_number` (required) and `password` (`sensitive`,
   required) passed as `WINDESHEIM_ACCOUNT` / `WINDESHEIM_PASSWORD`, the 26 tools, `prompts_generated`.
   The bundles and their `.sha256` are uploaded to the release.
-- The same workflow writes `server.json` (`io.github.silkepilon/windesheim-mcp`, schema 2025-12-11, one
+- The same workflow writes `server.json` (`io.github.SilkePilon/windesheim-mcp`, case-sensitive like the GitHub login, schema 2025-12-11, one
   `registryType: mcpb` package per bundle with the release asset URL and `fileSha256`) with
-  `mcpb/server-json.sh`, and publishes it with `mcp-publisher` v1.8.21 (Sigstore-verified) after
-  `login github-oidc`. The checked-in `server.json` has `SET_BY_CI` hashes on purpose, so it cannot be
+  `mcpb/server-json.sh`, and, for stable tags only, publishes it with `mcp-publisher` v1.8.21
+  (Sigstore-verified) after `login github-oidc`. The checked-in `server.json` has `SET_BY_CI` hashes on purpose, so it cannot be
   published by hand without the real ones. A test (`crates/wh-mcp/tests/release.rs`) keeps the manifest's
   tools and both versions equal to the server's.
 - Verified locally without publishing: `mcpb validate` on the manifest, `mcpb pack` of both Linux bundles
   (and the unpacked binary answers `tools/list`), the rendered `server.json` against the registry schema
   and with `mcp-publisher validate`.
 - README: install per client (Claude Desktop `.mcpb`, `claude mcp add`, T3 Code, OpenCode, Cursor), disclaimer,
-  privacy notes. MIT licence; keep NorthProt attribution if any Brightspace logic is ported.
+  privacy notes. MIT licence. The v1 NorthProt attribution was dropped from LICENSE: v2's Brightspace code was
+  written fresh from the Valence documentation, nothing was ported.
 - Left to the author (manual, outward-facing): personal data in the early v2 history must be removed
   (history rewrite) before the branch is published; push `v2` (and later replace `main`); push a version tag
   (`v2.0.0-alpha.1`, equal to the workspace version) to run the release. Never run so far: the release
@@ -361,8 +362,8 @@ Each phase gets its own implementation plan.
   Gatekeeper, Windows SmartScreen may warn). (3) The static Linux binary's keychain (Secret Service over
   zbus) and notifications were not exercised at runtime, only `tools/list`. (4) `release.yml` uses
   `uses: $/.github/workflows/mcpb.yml` (same repo at the running commit), as dist 0.34 generates it.
-  (5) The registry publish also runs for pre-release tags (the registry sorts semver pre-releases below
-  releases).
+  (5) The registry publish runs only for stable tags; a pre-release tag (the alpha) gets the GitHub
+  Release and the bundles, not a registry entry.
 
 - Decided 2026-12-02 (the author), see §5: downloads are not confined to a directory (never overwrite, safe names,
   Ans-only content); write confirmation without a form uses a code on the student's screen only, and refuses

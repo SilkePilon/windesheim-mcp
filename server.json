@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.silkepilon/windesheim-mcp",
+  "name": "io.github.SilkePilon/windesheim-mcp",
   "title": "Windesheim",
   "description": "Unofficial: a Windesheim student's own Ans, Brightspace and mijn.windesheim data for AI agents.",
   "repository": {

@@ -29,6 +29,7 @@ so your first real upload is also its first real test. It always asks you first.
 | `ans_upload`, `ans_submit`, `bs_submit` | Mock server only; never run live |
 | Brightspace group folders | Not supported; `bs_submit` refuses them |
 | Release binaries | Linux x86_64 (static) built and started locally, Linux arm64 cross-built locally; macOS and Windows are built by CI only (the tests run on all three) |
+| `.mcpb` bundles, release and registry workflows | Only the Linux bundles were packed and validated locally; no bundle has been installed in Claude Desktop yet. The macOS and Windows bundles and the release and registry workflows have never run |
 
 The sites change without notice. When a page does not look the way the server expects, it stops
 with an error rather than guessing, and the login saves an outline of the page for debugging (see
@@ -244,7 +245,7 @@ What is stored, and where:
 | ---- | ----- |
 | Student number | `config.json` in the config dir (or `WINDESHEIM_ACCOUNT`) |
 | Password | The OS keychain (macOS Keychain, Windows Credential Manager, Secret Service on Linux), service `windesheim-mcp-v2`; or `WINDESHEIM_PASSWORD`, which is how the Claude Desktop bundle passes it |
-| Session (cookies, tokens) | `session.bin` in the state dir, encrypted (ChaCha20-Poly1305), owner-only. The key is in the keychain, or in `session.key` (owner-only) when there is no keychain |
+| Session (cookies, tokens) | `session.bin` in the state dir, encrypted (XChaCha20-Poly1305), owner-only (Unix permissions). The key is in the keychain, or in `session.key` (owner-only, Unix permissions) when there is no keychain |
 | Debug outlines | `debug/` in the state dir, only for login pages the server did not recognise: the page's structure without values, e-mail addresses or student numbers; the newest 20 are kept |
 | Downloads | The directory the agent asks for, or `downloads/` in the state dir. Existing files are never overwritten |
 | "Last seen" markers, search index | `whats_new.json` and `search-index.json` in the state dir |
@@ -272,6 +273,9 @@ the ones in use.
   config for this server; the session key then goes to `session.key`.
 - **"the session is busy".** Another client is in the middle of a request or a file transfer.
   Try again in a moment. "A login is in progress" means one is waiting for your 2FA.
+- **macOS asks for Keychain access after an update.** A new binary is a different program to the
+  Keychain, so macOS may ask once whether it may read the `windesheim-mcp-v2` entries. Choose
+  "Always Allow".
 - `windesheim-mcp doctor` checks everything at once.
 
 ## Uninstall
@@ -316,7 +320,7 @@ Pushing a version tag (`v2.0.0`) runs [`release.yml`](.github/workflows/release.
 binaries and installers and creates the GitHub Release. Then
 [`mcpb.yml`](.github/workflows/mcpb.yml) packs the `.mcpb` bundles (`mcpb/pack.sh`), uploads them
 with their sha256, and publishes `server.json` to the MCP Registry as
-`io.github.silkepilon/windesheim-mcp`. After changing `dist-workspace.toml`, run `dist generate`;
+`io.github.SilkePilon/windesheim-mcp`. After changing `dist-workspace.toml`, run `dist generate`;
 `dist plan` checks that config and workflow agree.
 
 ## License

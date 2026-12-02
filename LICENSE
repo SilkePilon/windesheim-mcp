@@ -19,7 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-The code in src/windesheim_mcp/brightspace/ is adapted from
-NorthProt-Inc/brightspace-mcp (MIT, Copyright (c) 2026 NorthProt Inc.);
-see src/windesheim_mcp/brightspace/LICENSE-NorthProt.

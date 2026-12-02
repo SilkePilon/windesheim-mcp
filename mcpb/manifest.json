@@ -7,7 +7,7 @@
   "description": "Your own Windesheim data (Ans, Brightspace, mijn.windesheim.nl) for AI agents. Unofficial.",
   "long_description": "Logs in to Windesheim with your student account and 2FA (number matching in Microsoft Authenticator) and gives the agent your Ans assignments and results, Brightspace courses, content, assignments, grades and announcements, and your mijn.windesheim timetable, study progress, official results and news. Uploading and submitting work always needs your confirmation. Unofficial student project; not affiliated with or endorsed by Windesheim, Ans or D2L.",
   "author": {
-    "name": "Silke Pilon",
+    "name": "SilkePilon",
     "url": "https://github.com/SilkePilon"
   },
   "repository": {

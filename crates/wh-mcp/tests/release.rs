@@ -105,7 +105,7 @@ async fn mcpb_manifest_lists_the_servers_tools_and_maps_the_credentials() {
 fn server_json_points_at_this_versions_bundles() {
     let s = read_json("server.json");
     let version = env!("CARGO_PKG_VERSION");
-    assert_eq!(s["name"], "io.github.silkepilon/windesheim-mcp");
+    assert_eq!(s["name"], "io.github.SilkePilon/windesheim-mcp");
     assert_eq!(s["version"], version);
     assert_eq!(s["repository"]["url"], REPO);
     assert!(s["description"].as_str().unwrap().len() <= 100);
