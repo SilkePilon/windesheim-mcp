@@ -613,7 +613,9 @@ async fn an_upload_the_student_confirms_in_the_form() {
     )
     .await;
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("verslag.pdf");
+    // the file to upload lives outside the server's state dir
+    let files = tempfile::tempdir().unwrap();
+    let file = files.path().join("verslag.pdf");
     std::fs::write(&file, b"%PDF synthetic").unwrap();
     let handler = ConfirmClient::new(Answer::Confirm(true));
     let (options, codes) = opts_codes();
@@ -663,7 +665,9 @@ async fn a_declined_unticked_or_unanswered_form_uploads_nothing() {
         )
         .await;
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("verslag.pdf");
+        // the file to upload lives outside the server's state dir
+        let files = tempfile::tempdir().unwrap();
+        let file = files.path().join("verslag.pdf");
         std::fs::write(&file, b"x").unwrap();
         let (options, codes) = opts_codes();
         let options = ServerOptions {
@@ -737,9 +741,11 @@ async fn without_forms_a_code_on_the_students_screen_confirms_the_exact_upload()
     )
     .await;
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("verslag.pdf");
+    // the file to upload lives outside the server's state dir
+    let files = tempfile::tempdir().unwrap();
+    let file = files.path().join("verslag.pdf");
     std::fs::write(&file, b"%PDF synthetic").unwrap();
-    let other = dir.path().join("ander.pdf");
+    let other = files.path().join("ander.pdf");
     std::fs::write(&other, b"other").unwrap();
     let (options, codes) = opts_codes();
     let client = connect_with(manager(&server, dir.path(), true), options, ()).await;
@@ -893,7 +899,9 @@ async fn a_file_changed_after_the_preview_is_refused() {
     )
     .await;
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("verslag.pdf");
+    // the file to upload lives outside the server's state dir
+    let files = tempfile::tempdir().unwrap();
+    let file = files.path().join("verslag.pdf");
     std::fs::write(&file, b"first").unwrap();
     let (options, codes) = opts_codes();
     let client = connect_with(manager(&server, dir.path(), true), options, ()).await;
@@ -923,11 +931,13 @@ async fn a_symlink_pointed_elsewhere_after_the_preview_is_refused() {
     )
     .await;
     let dir = tempfile::tempdir().unwrap();
-    let a = dir.path().join("a.pdf");
-    let b = dir.path().join("b.pdf");
+    // the file to upload lives outside the server's state dir
+    let files = tempfile::tempdir().unwrap();
+    let a = files.path().join("a.pdf");
+    let b = files.path().join("b.pdf");
     std::fs::write(&a, b"same").unwrap();
     std::fs::write(&b, b"same").unwrap();
-    let link = dir.path().join("verslag.pdf");
+    let link = files.path().join("verslag.pdf");
     std::os::unix::fs::symlink(&a, &link).unwrap();
     let (options, codes) = opts_codes();
     let client = connect_with(manager(&server, dir.path(), true), options, ()).await;
@@ -972,7 +982,9 @@ async fn a_relogin_during_the_preview_is_reported_with_a_later_write_error() {
         .mount(&server)
         .await;
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("verslag.pdf");
+    // the file to upload lives outside the server's state dir
+    let files = tempfile::tempdir().unwrap();
+    let file = files.path().join("verslag.pdf");
     std::fs::write(&file, b"x").unwrap();
     let client = connect_with(
         manager(&server, dir.path(), true),
@@ -1092,6 +1104,8 @@ async fn a_submit_with_its_token() {
     )
     .await;
     let dir = tempfile::tempdir().unwrap();
+    // the file to upload lives outside the server's state dir
+    let files = tempfile::tempdir().unwrap();
     let (options, codes) = opts_codes();
     let client = connect_with(manager(&server, dir.path(), true), options, ()).await;
 
@@ -1108,7 +1122,7 @@ async fn a_submit_with_its_token() {
     let token = shown(&codes).code;
     codes.lock().unwrap().clear();
     // a token of a submit is not one of an upload
-    let file = dir.path().join("x.pdf");
+    let file = files.path().join("x.pdf");
     std::fs::write(&file, b"x").unwrap();
     let text = error_text(
         &call(
@@ -1210,5 +1224,71 @@ async fn a_2026_07_28_client_gets_the_code_on_screen_and_no_form() {
     .clone();
     assert_eq!(out["state"], "done", "{out}");
     assert_eq!(posts(&server, READY).await, 1);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_default_options_show_no_real_notification() {
+    let opts = ServerOptions::default();
+    // checked before `show`, so a wrong default never pops a notification in a test
+    assert_eq!(
+        format!("{:?}", opts.confirm_notifier),
+        "Notifier(unavailable)"
+    );
+    let shown = opts
+        .confirm_notifier
+        .show(ConfirmCode {
+            tool: "ans_upload".into(),
+            code: "ABCD1234".into(),
+            summary: "test".into(),
+        })
+        .await;
+    assert!(shown.is_err());
+    assert_eq!(format!("{:?}", Notifier::desktop()), "Notifier(desktop)");
+}
+
+#[tokio::test]
+async fn an_upload_from_the_servers_own_directories_is_refused() {
+    let server = MockServer::start().await;
+    let state = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(state.path().join("downloads")).unwrap();
+    let in_state = state.path().join("downloads").join("verslag.pdf");
+    let in_config = config.path().join("config.toml");
+    std::fs::write(&in_state, b"x").unwrap();
+    std::fs::write(&in_config, b"x").unwrap();
+    let options = ServerOptions {
+        config_dir: Some(config.path().to_owned()),
+        ..opts()
+    };
+    let client = connect_with(manager(&server, state.path(), true), options, ()).await;
+    for file in [&in_state, &in_config] {
+        let text = error_text(
+            &call(
+                &client,
+                "ans_upload",
+                json!({ "assignment": 1947976, "path": file }),
+            )
+            .await,
+        );
+        assert!(text.contains("directory"), "{text}");
+    }
+    // a symlink elsewhere that leads into the state dir is refused as well
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = elsewhere.path().join("verslag.pdf");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&in_state, &link).unwrap();
+        let text = error_text(
+            &call(
+                &client,
+                "ans_upload",
+                json!({ "assignment": 1947976, "path": link }),
+            )
+            .await,
+        );
+        assert!(text.contains("directory"), "{text}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
     client.cancel().await.unwrap();
 }

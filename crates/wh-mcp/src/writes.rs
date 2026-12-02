@@ -138,7 +138,11 @@ impl WhServer {
             Decision::Confirmed => Ok(Confirmation::Given),
             Decision::Declined => Ok(Confirmation::Declined),
             Decision::NoForm => {
-                let code = self.inner.confirms.issue(fingerprint);
+                let code = self
+                    .inner
+                    .confirms
+                    .issue(fingerprint)
+                    .map_err(|e| e.text(tool))?;
                 let shown = self
                     .inner
                     .opts

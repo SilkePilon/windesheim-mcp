@@ -58,7 +58,12 @@ pub async fn serve() -> CliResult {
             .ok_or_else(|| wh_mcp::server::NO_ACCOUNT.to_owned()),
         Err(e) => Err(e.to_string()),
     };
-    wh_mcp::serve_stdio(manager, wh_mcp::ServerOptions::default()).await
+    let opts = wh_mcp::ServerOptions {
+        confirm_notifier: wh_mcp::confirm::Notifier::desktop(),
+        config_dir: Some(paths.config_dir.clone()),
+        ..wh_mcp::ServerOptions::default()
+    };
+    wh_mcp::serve_stdio(manager, opts).await
 }
 
 pub async fn setup(account: Option<String>) -> CliResult {

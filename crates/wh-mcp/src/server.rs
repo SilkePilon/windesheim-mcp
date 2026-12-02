@@ -64,9 +64,12 @@ pub struct ServerOptions {
     pub now: fn() -> String,
     /// How long a write tool's confirmation code stays valid.
     pub confirm_ttl: Duration,
-    /// Shows a write tool's confirmation code to the student only, when the client has no forms
-    /// (default: a desktop notification).
+    /// Shows a write tool's confirmation code to the student only, when the client has no forms.
+    /// The default shows nothing (no code can be confirmed, so no test pops a real
+    /// notification); `serve` sets [`Notifier::desktop`].
     pub confirm_notifier: Notifier,
+    /// The server's config directory: `ans_upload` refuses files in it, as in the state dir.
+    pub config_dir: Option<PathBuf>,
 }
 
 impl Default for ServerOptions {
@@ -80,7 +83,8 @@ impl Default for ServerOptions {
             downloads_dir: None,
             now: wh_ans::when::amsterdam_now,
             confirm_ttl: Duration::from_secs(600),
-            confirm_notifier: Notifier::desktop(),
+            confirm_notifier: Notifier::unavailable(),
+            config_dir: None,
         }
     }
 }

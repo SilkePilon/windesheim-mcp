@@ -122,6 +122,31 @@ impl WhServer {
     pub(crate) fn ans(&self) -> Result<&AnsClient<DynStore>, String> {
         self.inner.ans.as_ref().map_err(Clone::clone)
     }
+
+    /// `Err` when `path` (symlinks resolved) lies in the server's state dir (session, keys,
+    /// downloads, page outlines) or config dir: those are never uploaded.
+    fn outside_own_dirs(&self, path: &Path) -> Result<(), String> {
+        // a path that does not resolve is reported by the preview
+        let Ok(file) = std::fs::canonicalize(path) else {
+            return Ok(());
+        };
+        let own = [
+            Some(self.manager()?.state_dir().to_owned()),
+            self.inner.opts.config_dir.clone(),
+        ];
+        for dir in own.into_iter().flatten() {
+            let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+            if file.starts_with(&dir) {
+                return Err(format!(
+                    "{} is in windesheim-mcp's own directory {}; files from there are never \
+                     uploaded (copy the file elsewhere first). Nothing was done.",
+                    quoted(&path.to_string_lossy()),
+                    quoted(&dir.to_string_lossy())
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[tool_router(router = ans_router, vis = "pub(crate)")]
@@ -277,6 +302,7 @@ impl WhServer {
                 args.path
             ));
         }
+        self.outside_own_dirs(Path::new(&args.path))?;
         let ans = self.ans()?;
         let (plan, notice) = self
             .answer(
