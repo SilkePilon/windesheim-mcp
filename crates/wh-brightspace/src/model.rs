@@ -241,6 +241,58 @@ pub struct Event {
     pub link: Option<String>,
 }
 
+/// What `bs_submit` will do (shown to the student before anything is sent).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubmitPlan {
+    pub course_id: u64,
+    pub course: String,
+    pub folder_id: u64,
+    pub folder: String,
+    /// Absolute path of the local file, without symlinks.
+    pub path: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    /// Modification time (nanoseconds since the Unix epoch, as text).
+    pub modified: String,
+    /// `dev:ino` (Unix only).
+    pub file_id: Option<String>,
+    pub due_at: Option<String>,
+    /// The deadline has passed: Brightspace marks the submission late.
+    pub past_due: bool,
+    /// A group folder: the submission counts for the whole group.
+    pub group: bool,
+    pub rule: Option<SubmissionRule>,
+    /// The student's submissions in this folder so far.
+    pub earlier: Vec<SubmissionOut>,
+    /// Something the student should know before confirming (an unknown file type limit).
+    pub note: Option<String>,
+}
+
+impl SubmitPlan {
+    /// What the confirmation is bound to: the folder, exactly this file, and the submissions
+    /// the summary named (a folder that changed needs a new confirmation).
+    pub fn fingerprint(&self) -> String {
+        let mut earlier: Vec<u64> = self.earlier.iter().map(|s| s.id).collect();
+        earlier.sort_unstable();
+        format!(
+            "bs_submit\n{}\n{}\n{}\n{}\n{}\n{}\n{earlier:?}",
+            self.course_id,
+            self.folder_id,
+            self.path,
+            self.size_bytes,
+            self.modified,
+            self.file_id.as_deref().unwrap_or("-")
+        )
+    }
+}
+
+/// A confirmed submission: the new one and every submission now in the folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubmitDone {
+    pub submission: SubmissionOut,
+    pub submissions: Vec<SubmissionOut>,
+}
+
 /// A downloaded file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Downloaded {

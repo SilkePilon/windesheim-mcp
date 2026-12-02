@@ -8,6 +8,7 @@ pub mod download;
 pub mod error;
 pub mod model;
 pub mod parse;
+pub mod submit;
 pub mod valence;
 
 pub use client::{Answer, BsClient, LE, LP, Outcome};

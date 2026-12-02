@@ -310,6 +310,19 @@ impl<S: SecretStore + 'static> BsClient<S> {
         Ok(wh_session::Answer { result, renewal })
     }
 
+    /// Run `f` with [`SessionManager::with_session_once`] (writes: never repeated).
+    pub(crate) async fn write<T, F, Fut>(&self, f: F) -> Outcome<T>
+    where
+        F: FnMut(Site) -> Fut,
+        Fut: Future<Output = Step<T>>,
+    {
+        let (result, renewal) = self
+            .manager
+            .with_session_once(Source::Brightspace, f)
+            .await?;
+        Ok(wh_session::Answer { result, renewal })
+    }
+
     /// The student's course offerings: the active ones they can open, or (`all`) every one.
     pub async fn courses(&self, all: bool) -> Outcome<Vec<Course>> {
         self.read(move |site| async move {

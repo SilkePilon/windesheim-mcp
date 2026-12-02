@@ -294,3 +294,12 @@ pub struct AssociatedEntity {
     pub associated_entity_type: Option<String>,
     pub link: Option<String>,
 }
+
+/// `GET /d2l/lp/auth/xsrf-tokens` (not part of the documented Valence API: Brightspace's own
+/// pages use it; D2L staff describe it as the XSRF token of a browser-session for calls other
+/// than GET). No `Debug`: the token is a secret.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct XsrfTokens {
+    #[serde(rename = "referrerToken")]
+    pub referrer_token: String,
+}
