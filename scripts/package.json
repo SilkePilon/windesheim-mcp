@@ -1,0 +1,13 @@
+{
+  "name": "windesheim-mcp-scripts",
+  "private": true,
+  "description": "Generates the README's header and feature map. Not part of the server.",
+  "type": "module",
+  "scripts": {
+    "readme:header": "node readme-header.mjs",
+    "feature:map": "node feature-map.mjs"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2"
+  }
+}

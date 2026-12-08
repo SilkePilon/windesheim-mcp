@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="670" height="270" viewBox="0 0 670 270" role="img" aria-label="Tools checked on a real account: 85% (22/26)">
+  <title>Tools checked on a real account: 85% (22/26)</title>
+  <style>
+    .bg { fill: #ffffff; }
+    .t { fill: #1f2328; font: 600 16px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .n { fill: #1f2328; font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .c { fill: #59636e; font: 12px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .s-live { fill: #1a7f37; }
+    .s-mock { fill: #9a6700; }
+    .s-unsupported { fill: #8c959f; }
+    .s-notPlanned { fill: #d0d7de; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0d1117; }
+      .t, .n { fill: #e6edf3; }
+      .c { fill: #8b949e; }
+      .s-live { fill: #2ea043; }
+      .s-mock { fill: #d29922; }
+      .s-unsupported { fill: #6e7681; }
+      .s-notPlanned { fill: #30363d; }
+    }
+  </style>
+  <rect class="bg" width="670" height="270" rx="6"/>
+  <text class="t" x="20" y="30" aria-hidden="true">Tools checked on a real account: 85% (22/26)</text>
+  <text class="n" x="20" y="65">Session</text>
+  <text class="c" x="650" y="65" text-anchor="end">4/5</text>
+  <rect class="s-live" x="170" y="54" width="13" height="13" rx="3"><title>login: checked on a real account</title></rect>
+  <rect class="s-live" x="186" y="54" width="13" height="13" rx="3"><title>login_wait: checked on a real account</title></rect>
+  <rect class="s-mock" x="202" y="54" width="13" height="13" rx="3"><title>login_code: mock server only</title></rect>
+  <rect class="s-live" x="218" y="54" width="13" height="13" rx="3"><title>status: checked on a real account</title></rect>
+  <rect class="s-live" x="234" y="54" width="13" height="13" rx="3"><title>logout: checked on a real account</title></rect>
+  <text class="n" x="20" y="90">Ans</text>
+  <text class="c" x="650" y="90" text-anchor="end">4/6</text>
+  <rect class="s-live" x="170" y="79" width="13" height="13" rx="3"><title>ans_courses: checked on a real account</title></rect>
+  <rect class="s-live" x="186" y="79" width="13" height="13" rx="3"><title>ans_assignments: checked on a real account</title></rect>
+  <rect class="s-live" x="202" y="79" width="13" height="13" rx="3"><title>ans_result: checked on a real account</title></rect>
+  <rect class="s-live" x="218" y="79" width="13" height="13" rx="3"><title>ans_download: checked on a real account</title></rect>
+  <rect class="s-mock" x="234" y="79" width="13" height="13" rx="3"><title>ans_upload: mock server only</title></rect>
+  <rect class="s-mock" x="250" y="79" width="13" height="13" rx="3"><title>ans_submit: mock server only</title></rect>
+  <text class="n" x="20" y="115">Brightspace</text>
+  <text class="c" x="650" y="115" text-anchor="end">7/9</text>
+  <rect class="s-live" x="170" y="104" width="13" height="13" rx="3"><title>bs_courses: checked on a real account</title></rect>
+  <rect class="s-live" x="186" y="104" width="13" height="13" rx="3"><title>bs_content: checked on a real account</title></rect>
+  <rect class="s-live" x="202" y="104" width="13" height="13" rx="3"><title>bs_assignments: checked on a real account</title></rect>
+  <rect class="s-live" x="218" y="104" width="13" height="13" rx="3"><title>bs_grades: checked on a real account</title></rect>
+  <rect class="s-live" x="234" y="104" width="13" height="13" rx="3"><title>bs_announcements: checked on a real account</title></rect>
+  <rect class="s-live" x="250" y="104" width="13" height="13" rx="3"><title>bs_calendar: checked on a real account</title></rect>
+  <rect class="s-live" x="266" y="104" width="13" height="13" rx="3"><title>bs_download: checked on a real account</title></rect>
+  <rect class="s-mock" x="282" y="104" width="13" height="13" rx="3"><title>bs_submit: mock server only</title></rect>
+  <rect class="s-unsupported" x="298" y="104" width="13" height="13" rx="3"><title>Group dropbox folders: not supported</title></rect>
+  <text class="n" x="20" y="140">mijn.windesheim</text>
+  <text class="c" x="650" y="140" text-anchor="end">4/4</text>
+  <rect class="s-live" x="170" y="129" width="13" height="13" rx="3"><title>schedule: checked on a real account</title></rect>
+  <rect class="s-live" x="186" y="129" width="13" height="13" rx="3"><title>study_progress: checked on a real account</title></rect>
+  <rect class="s-live" x="202" y="129" width="13" height="13" rx="3"><title>official_results: checked on a real account</title></rect>
+  <rect class="s-live" x="218" y="129" width="13" height="13" rx="3"><title>mijn_news: checked on a real account</title></rect>
+  <text class="n" x="20" y="165">Across sources</text>
+  <text class="c" x="650" y="165" text-anchor="end">3/3</text>
+  <rect class="s-live" x="170" y="154" width="13" height="13" rx="3"><title>deadlines: checked on a real account</title></rect>
+  <rect class="s-live" x="186" y="154" width="13" height="13" rx="3"><title>whats_new: checked on a real account</title></rect>
+  <rect class="s-live" x="202" y="154" width="13" height="13" rx="3"><title>search: checked on a real account</title></rect>
+  <text class="n" x="20" y="190">2FA methods</text>
+  <text class="c" x="650" y="190" text-anchor="end">1/9</text>
+  <rect class="s-live" x="170" y="179" width="13" height="13" rx="3"><title>Microsoft Authenticator, number matching: checked on a real account</title></rect>
+  <rect class="s-mock" x="186" y="179" width="13" height="13" rx="3"><title>Microsoft Authenticator, approval: mock server only</title></rect>
+  <rect class="s-mock" x="202" y="179" width="13" height="13" rx="3"><title>Authenticator app code: mock server only</title></rect>
+  <rect class="s-mock" x="218" y="179" width="13" height="13" rx="3"><title>Hardware token code: mock server only</title></rect>
+  <rect class="s-mock" x="234" y="179" width="13" height="13" rx="3"><title>Text message: mock server only</title></rect>
+  <rect class="s-mock" x="250" y="179" width="13" height="13" rx="3"><title>Phone call: mock server only</title></rect>
+  <rect class="s-mock" x="266" y="179" width="13" height="13" rx="3"><title>Microsoft (Entra) 2FA page: mock server only</title></rect>
+  <rect class="s-unsupported" x="282" y="179" width="13" height="13" rx="3"><title>FIDO2 security key: not supported</title></rect>
+  <rect class="s-unsupported" x="298" y="179" width="13" height="13" rx="3"><title>SURFsecureID (employees): not supported</title></rect>
+  <text class="n" x="20" y="215">Outlook, Teams</text>
+  <text class="c" x="650" y="215" text-anchor="end">not planned</text>
+  <rect class="s-notPlanned" x="170" y="204" width="13" height="13" rx="3"><title>Outlook mail: not planned</title></rect>
+  <rect class="s-notPlanned" x="186" y="204" width="13" height="13" rx="3"><title>Teams: not planned</title></rect>
+  <rect class="s-live" x="20" y="237" width="13" height="13" rx="3"/>
+  <text class="c" x="39" y="248">checked on a real account</text>
+  <rect class="s-mock" x="230" y="237" width="13" height="13" rx="3"/>
+  <text class="c" x="249" y="248">mock server only</text>
+  <rect class="s-unsupported" x="377" y="237" width="13" height="13" rx="3"/>
+  <text class="c" x="396" y="248">not supported</text>
+  <rect class="s-notPlanned" x="503" y="237" width="13" height="13" rx="3"/>
+  <text class="c" x="522" y="248">not planned</text>
+</svg>
