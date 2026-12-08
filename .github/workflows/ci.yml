@@ -42,3 +42,13 @@ jobs:
         with:
           node-version: "lts/*"
       - run: npx -y @anthropic-ai/mcpb@2.1.2 validate mcpb/manifest.json
+
+  feature-map:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "lts/*"
+      # The README's feature map lists every MCP tool; adding a tool means adding it there.
+      - run: node scripts/feature-map.mjs --check
