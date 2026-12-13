@@ -195,9 +195,10 @@ impl TooManyCodes {
                  or call `{tool}` again later."
             ),
             TooManyCodes::Waiting => format!(
-                "{MAX_PENDING} confirmation codes are already waiting for the student; nothing \
-                 was done. Ask the student for the code on their screen, or call `{tool}` again \
-                 in a few minutes."
+                "{MAX_PENDING} confirmation codes are already waiting for the student, so no new \
+                 code was shown for this action and nothing was done. A code on the student's \
+                 screen belongs to another action and will not work here. Call `{tool}` again \
+                 in a few minutes, when older codes have expired."
             ),
         }
     }
@@ -365,7 +366,7 @@ mod tests {
         assert!(
             TooManyCodes::Waiting
                 .text("ans_submit")
-                .contains("already waiting")
+                .contains("no new code was shown")
         );
         // a refused request is not counted against its action
         assert_eq!(tokens.redeem(&codes[0], "submit 0"), Ok(()));
