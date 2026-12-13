@@ -5,7 +5,7 @@
   "display_name": "Windesheim",
   "version": "2.0.0-alpha.1",
   "description": "Your own Windesheim data (Ans, Brightspace, mijn.windesheim.nl) for AI agents. Unofficial.",
-  "long_description": "Logs in to Windesheim with your student account and 2FA (number matching in Microsoft Authenticator) and gives the agent your Ans assignments and results, Brightspace courses, content, assignments, grades and announcements, and your mijn.windesheim timetable, study progress, official results and news. Uploading and submitting work always needs your confirmation. Unofficial student project; not affiliated with or endorsed by Windesheim, Ans or D2L.",
+  "long_description": "Logs in to Windesheim with your student account and 2FA (number matching in Microsoft Authenticator) and gives the agent your Ans assignments and results, Brightspace courses, content, assignments, grades and announcements, and your mijn.windesheim timetable, study progress, official results and news. Submitting work always needs your confirmation. Unofficial student project; not affiliated with or endorsed by Windesheim, Ans or D2L.",
   "author": {
     "name": "SilkePilon",
     "url": "https://github.com/SilkePilon"
@@ -61,7 +61,7 @@
     { "name": "ans_assignments", "description": "Ans assignments with dates and phase (upcoming, open, closed)." },
     { "name": "ans_result", "description": "One Ans assignment: state, files, points, rubric levels and teacher comments." },
     { "name": "ans_download", "description": "Download a file from Ans." },
-    { "name": "ans_upload", "description": "Upload a file to an open Ans assignment (after your confirmation)." },
+    { "name": "ans_upload", "description": "Upload a file to an open Ans assignment (not submitted yet)." },
     { "name": "ans_submit", "description": "Submit an Ans assignment definitively (after your confirmation)." },
     { "name": "bs_courses", "description": "Your Brightspace courses." },
     { "name": "bs_content", "description": "A Brightspace course's modules, files and links." },

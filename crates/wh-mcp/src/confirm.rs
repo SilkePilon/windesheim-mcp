@@ -2,8 +2,8 @@
 //! with a summary of what will happen. A client that cannot show forms gets a preview, and the
 //! student gets a one-time confirmation code on their own screen (a desktop notification, never
 //! the tool result): the agent cannot confirm on the student's behalf, it has to ask the student
-//! for the code. The code is short (8 Crockford base32 characters, 40 bits), bound to the exact
-//! action, used up by every attempt and valid for a few minutes.
+//! for the code. The code is 4 digits, bound to the exact action, used up by every attempt (a
+//! wrong guess also withdraws the action's code) and valid for a few minutes.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -72,9 +72,9 @@ pub async fn ask(ctx: &RequestContext<RoleServer>, summary: &str, wait: Duration
 /// A confirmation code for the student's screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmCode {
-    /// The tool the code confirms (`ans_upload`, `ans_submit`).
+    /// The tool the code confirms (`ans_submit`, `bs_submit`).
     pub tool: String,
-    /// 8 characters, Crockford base32.
+    /// 4 digits.
     pub code: String,
     /// What the student agrees to by giving the code.
     pub summary: String,
@@ -176,18 +176,31 @@ impl TokenError {
     }
 }
 
-/// At most [`MAX_CODES`] codes per action in [`CODE_WINDOW`].
+/// Why no new code was issued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TooManyCodes;
+pub enum TooManyCodes {
+    /// At most [`MAX_CODES`] codes per action in [`CODE_WINDOW`].
+    ForAction,
+    /// At most [`MAX_PENDING`] valid codes at once, for all actions together.
+    Waiting,
+}
 
 impl TooManyCodes {
     /// The tool's error text.
     pub fn text(self, tool: &str) -> String {
-        format!(
-            "{MAX_CODES} confirmation codes were already shown for this exact action in the last \
-             10 minutes; nothing was done. Ask the student for the code on their screen, or call \
-             `{tool}` again later."
-        )
+        match self {
+            TooManyCodes::ForAction => format!(
+                "{MAX_CODES} confirmation codes were already shown for this exact action in the \
+                 last 10 minutes; nothing was done. Ask the student for the code on their screen, \
+                 or call `{tool}` again later."
+            ),
+            TooManyCodes::Waiting => format!(
+                "{MAX_PENDING} confirmation codes are already waiting for the student, so no new \
+                 code was shown for this action and nothing was done. Only a code shown earlier \
+                 for this exact action works here; otherwise call `{tool}` again in a few \
+                 minutes, when older codes have expired."
+            ),
+        }
     }
 }
 
@@ -196,22 +209,18 @@ impl TooManyCodes {
 pub const MAX_CODES: usize = 3;
 /// See [`MAX_CODES`].
 pub const CODE_WINDOW: Duration = Duration::from_secs(600);
+/// How many codes may be valid at once, for all actions together. Far below the 10,000 possible
+/// codes, so a free one is always found quickly, and enough for one student.
+pub const MAX_PENDING: usize = 20;
 
-/// Crockford's base32 alphabet (no I, L, O, U).
-const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const CODE_LEN: usize = 8;
+/// How many digits a code has.
+const CODE_LEN: usize = 4;
 
-/// A code as the student typed it: case, spaces and dashes do not matter, and I/L read as 1, O
-/// as 0 (Crockford).
+/// A code as the student typed it: spaces and dashes do not matter.
 fn normalize(typed: &str) -> String {
     typed
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
-        .map(|c| match c.to_ascii_uppercase() {
-            'I' | 'L' => '1',
-            'O' => '0',
-            c => c,
-        })
         .collect()
 }
 
@@ -241,31 +250,36 @@ impl ConfirmTokens {
         self.ttl
     }
 
-    /// A new code (8 random Crockford base32 characters) for the action `fingerprint`.
-    /// At most [`MAX_CODES`] per fingerprint in [`CODE_WINDOW`], used or not.
+    /// A new code (4 random digits) for the action `fingerprint`.
+    /// At most [`MAX_CODES`] per fingerprint in [`CODE_WINDOW`], used or not, and at most
+    /// [`MAX_PENDING`] valid codes at once.
     pub fn issue(&self, fingerprint: &str) -> Result<String, TooManyCodes> {
         let now = Instant::now();
-        {
-            let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
-            issued.retain(|_, times| {
-                times.retain(|t| now.duration_since(*t) < CODE_WINDOW);
-                !times.is_empty()
-            });
-            let times = issued.entry(fingerprint.to_owned()).or_default();
-            if times.len() >= MAX_CODES {
-                return Err(TooManyCodes);
-            }
-            times.push(now);
-        }
+        // lock order: `issued`, then `pending` (`redeem` and `revoke` take only `pending`)
+        let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
+        issued.retain(|_, times| {
+            times.retain(|t| now.duration_since(*t) < CODE_WINDOW);
+            !times.is_empty()
+        });
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.retain(|_, p| p.expires > now);
+        if issued
+            .get(fingerprint)
+            .is_some_and(|times| times.len() >= MAX_CODES)
+        {
+            return Err(TooManyCodes::ForAction);
+        }
+        if pending.len() >= MAX_PENDING {
+            return Err(TooManyCodes::Waiting);
+        }
+        issued.entry(fingerprint.to_owned()).or_default().push(now);
+        // at most MAX_PENDING of the 10,000 codes are taken: this ends quickly
         let code = loop {
-            let mut raw = [0u8; CODE_LEN];
-            rand::fill(&mut raw);
-            let code: String = raw
-                .iter()
-                .map(|b| char::from(ALPHABET[usize::from(b & 31)]))
-                .collect();
+            let code = format!(
+                "{:0width$}",
+                rand::random_range(0..10u32.pow(CODE_LEN as u32)),
+                width = CODE_LEN
+            );
             if !pending.contains_key(&code) {
                 break code;
             }
@@ -313,8 +327,8 @@ mod tests {
     fn a_code_works_once_and_only_for_its_action() {
         let tokens = ConfirmTokens::new(Duration::from_secs(60));
         let t = tokens.issue("upload a").unwrap();
-        assert_eq!(t.len(), 8);
-        assert!(t.bytes().all(|b| ALPHABET.contains(&b)), "{t}");
+        assert_eq!(t.len(), CODE_LEN);
+        assert!(t.bytes().all(|b| b.is_ascii_digit()), "{t}");
         assert_eq!(tokens.redeem(&t, "upload b"), Err(TokenError::Mismatch));
         // used up by the failed attempt
         assert_eq!(tokens.redeem(&t, "upload a"), Err(TokenError::Unknown));
@@ -332,19 +346,40 @@ mod tests {
             // even used or withdrawn codes count
             tokens.revoke(&t);
         }
-        assert_eq!(tokens.issue("upload a"), Err(TooManyCodes));
-        assert!(TooManyCodes.text("ans_upload").contains("10 minutes"));
+        assert_eq!(tokens.issue("upload a"), Err(TooManyCodes::ForAction));
+        assert!(
+            TooManyCodes::ForAction
+                .text("ans_submit")
+                .contains("10 minutes")
+        );
         // another action has its own limit
         assert!(tokens.issue("upload b").is_ok());
+    }
+
+    #[test]
+    fn at_most_twenty_codes_wait_at_once() {
+        let tokens = ConfirmTokens::new(Duration::from_secs(600));
+        let codes: Vec<String> = (0..MAX_PENDING)
+            .map(|i| tokens.issue(&format!("submit {i}")).unwrap())
+            .collect();
+        assert_eq!(tokens.issue("submit new"), Err(TooManyCodes::Waiting));
+        assert!(
+            TooManyCodes::Waiting
+                .text("ans_submit")
+                .contains("no new code was shown")
+        );
+        // a refused request is not counted against its action
+        assert_eq!(tokens.redeem(&codes[0], "submit 0"), Ok(()));
+        assert!(tokens.issue("submit new").is_ok());
     }
 
     #[test]
     fn codes_are_typed_loosely() {
         let tokens = ConfirmTokens::new(Duration::from_secs(60));
         let t = tokens.issue("submit").unwrap();
-        let typed = format!(" {}-{} ", &t[..4], &t[4..]).to_lowercase();
+        let typed = format!(" {} {} ", &t[..2], &t[2..]);
         assert_eq!(tokens.redeem(&typed, "submit"), Ok(()));
-        assert_eq!(normalize("oIl0-abcd"), "0110ABCD");
+        assert_eq!(normalize(" 12-34 "), "1234");
     }
 
     #[test]
@@ -352,11 +387,11 @@ mod tests {
         let tokens = ConfirmTokens::new(Duration::from_secs(60));
         let t = tokens.issue("submit").unwrap();
         let other = tokens.issue("upload").unwrap();
-        let wrong = if t == "00000000" {
-            "11111111"
-        } else {
-            "00000000"
-        };
+        // a code that is neither of the two
+        let wrong = ["0000", "0001", "0002"]
+            .into_iter()
+            .find(|w| *w != t && *w != other)
+            .unwrap();
         assert_eq!(tokens.redeem(wrong, "submit"), Err(TokenError::Unknown));
         assert_eq!(tokens.redeem(&t, "submit"), Err(TokenError::Unknown));
         // another action's code stays

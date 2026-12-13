@@ -127,15 +127,10 @@ pub struct DownloadOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UploadOutput {
-    pub state: WriteState,
-    /// What the upload does (shown to the student before it happens).
-    pub summary: String,
     pub plan: UploadPlan,
-    /// For `confirmation_required`: how long the code on the student's screen stays valid.
-    pub expires_in_secs: Option<u64>,
-    /// For `done`: the new file on Ans.
-    pub upload: Option<Upload>,
-    /// For `done`: every file now on the assignment's uploads page.
+    /// The new file on Ans.
+    pub upload: Upload,
+    /// Every file now on the assignment's uploads page.
     pub uploads: Vec<Upload>,
     pub notice: Option<String>,
     pub message: String,
@@ -173,14 +168,14 @@ fn in_course(course: Option<&str>) -> String {
     }
 }
 
-/// The summary the student confirms for an upload.
-pub fn upload_summary(plan: &UploadPlan) -> String {
+/// The `message` of a done upload: what was uploaded where, and what was already there.
+/// `name` is the file's name on Ans.
+pub fn upload_message(plan: &UploadPlan, name: &str) -> String {
     let mut s = format!(
-        "Upload the file {} ({} bytes) from {} to the Ans assignment {} (id {}) {}. It is not \
-         submitted yet; submitting is a separate step.",
-        quoted(&plan.file_name),
+        "Uploaded {} ({} bytes) to the Ans assignment {} (id {}) {}. It is not submitted yet: \
+         call `ans_submit` when the student wants to submit.",
+        quoted(name),
         plan.size_bytes,
-        quoted(&plan.path),
         quoted(&plan.title),
         plan.assignment_id,
         in_course(plan.course.as_deref())
@@ -191,12 +186,12 @@ pub fn upload_summary(plan: &UploadPlan) -> String {
             // Ans' page script does not enforce one file (it reads no `data-js-multiple`), so
             // what Ans does with the old file is not certain
             s.push_str(&format!(
-                " Ans takes one file for this assignment: this replaces {} (if Ans keeps both, \
-                 remove the old file in Ans before submitting).",
+                " Ans takes one file for this assignment: the new file replaces {} (if Ans \
+                 kept both, remove the old file in Ans before submitting).",
                 names.join(", ")
             ));
         } else {
-            s.push_str(&format!(" Already on Ans: {}.", names.join(", ")));
+            s.push_str(&format!(" Already on Ans before: {}.", names.join(", ")));
         }
     }
     s
@@ -261,15 +256,19 @@ mod tests {
 
     #[test]
     fn a_single_file_assignment_says_what_is_replaced() {
-        let s = upload_summary(&plan(true, &["concept-versie.pdf"]));
-        assert!(s.contains(r#"this replaces "concept-versie.pdf""#), "{s}");
-        let s = upload_summary(&plan(false, &["concept-versie.pdf"]));
-        assert!(!s.contains("replaces"), "{s}");
+        let s = upload_message(&plan(true, &["concept-versie.pdf"]), "verslag.pdf");
+        assert!(s.starts_with(r#"Uploaded "verslag.pdf" (3 bytes)"#), "{s}");
         assert!(
-            s.contains(r#"Already on Ans: "concept-versie.pdf"."#),
+            s.contains(r#"the new file replaces "concept-versie.pdf""#),
             "{s}"
         );
-        let s = upload_summary(&plan(true, &[]));
+        let s = upload_message(&plan(false, &["concept-versie.pdf"]), "verslag.pdf");
+        assert!(!s.contains("replaces"), "{s}");
+        assert!(
+            s.contains(r#"Already on Ans before: "concept-versie.pdf"."#),
+            "{s}"
+        );
+        let s = upload_message(&plan(true, &[]), "verslag.pdf");
         assert!(!s.contains("replaces"), "{s}");
     }
 

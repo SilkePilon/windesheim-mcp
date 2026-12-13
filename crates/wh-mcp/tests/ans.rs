@@ -623,7 +623,7 @@ async fn posts(server: &MockServer, at: &str) -> usize {
 }
 
 #[tokio::test]
-async fn an_upload_the_student_confirms_in_the_form() {
+async fn an_upload_runs_without_a_form_or_a_code() {
     let server = MockServer::start().await;
     let base = server.uri();
     // preview and upload see the empty page, the check afterwards the file
@@ -666,79 +666,33 @@ async fn an_upload_the_student_confirms_in_the_form() {
         .await,
     )
     .clone();
-    assert_eq!(out["state"], "done", "{out}");
-    assert_eq!(out["upload"]["name"], "verslag.pdf");
+    assert_eq!(out["upload"]["name"], "verslag.pdf", "{out}");
+    let message = out["message"].as_str().unwrap();
+    assert!(
+        message.contains("\"verslag.pdf\" (14 bytes)")
+            && message.contains("Simulatie Packet Tracer")
+            && message.contains("TN ICT Propedeuse BC1 september 26/27")
+            && message.contains("not submitted yet"),
+        "{out}"
+    );
     structured(&call(&client, "deadlines", json!({})).await);
     assert_eq!(course_reads().await, 2);
-    assert!(out.get("confirm_token").is_none(), "{out}");
+    // the client could show a form, but an upload asks nothing
+    assert!(handler.asked.lock().unwrap().is_empty());
     assert!(codes.lock().unwrap().is_empty());
-    let asked = handler.asked.lock().unwrap().clone();
-    assert_eq!(asked.len(), 1);
-    assert!(
-        asked[0].contains("verslag.pdf")
-            && asked[0].contains("Simulatie Packet Tracer")
-            && asked[0].contains("TN ICT Propedeuse BC1 september 26/27"),
-        "{asked:?}"
-    );
     assert_eq!(posts(&server, OBJECT).await, 1);
     assert_eq!(posts(&server, "/uploads").await, 1);
     client.cancel().await.unwrap();
 }
 
 #[tokio::test]
-async fn a_declined_unticked_or_unanswered_form_uploads_nothing() {
+async fn a_declined_unticked_or_unanswered_form_submits_nothing() {
     for answer in [
         Answer::Decline,
         Answer::Confirm(false),
         Answer::Garbage,
         Answer::Hang,
     ] {
-        let server = MockServer::start().await;
-        let base = server.uri();
-        dp19(
-            &server,
-            fixture("uploads_open.html", &base),
-            9,
-            fixture("uploads_open.html", &base),
-        )
-        .await;
-        let dir = tempfile::tempdir().unwrap();
-        // the file to upload lives outside the server's state dir
-        let files = tempfile::tempdir().unwrap();
-        let file = files.path().join("verslag.pdf");
-        std::fs::write(&file, b"x").unwrap();
-        let (options, codes) = opts_codes();
-        let options = ServerOptions {
-            elicit_wait: Duration::from_millis(300),
-            ..options
-        };
-        let client = connect_with(
-            manager(&server, dir.path(), true),
-            options,
-            ConfirmClient::new(answer),
-        )
-        .await;
-        let out = structured(
-            &call(
-                &client,
-                "ans_upload",
-                json!({ "assignment": 1947976, "path": file }),
-            )
-            .await,
-        )
-        .clone();
-        // a form that went wrong is no reason to hand out a code
-        assert_eq!(out["state"], "cancelled", "{out}");
-        assert!(codes.lock().unwrap().is_empty());
-        assert_eq!(posts(&server, OBJECT).await, 0);
-        assert_eq!(posts(&server, "/uploads").await, 0);
-        client.cancel().await.unwrap();
-    }
-}
-
-#[tokio::test]
-async fn a_declined_or_unticked_form_submits_nothing() {
-    for answer in [Answer::Decline, Answer::Confirm(false), Answer::Garbage] {
         let server = MockServer::start().await;
         let base = server.uri();
         dp19(
@@ -750,6 +704,10 @@ async fn a_declined_or_unticked_form_submits_nothing() {
         .await;
         let dir = tempfile::tempdir().unwrap();
         let (options, codes) = opts_codes();
+        let options = ServerOptions {
+            elicit_wait: Duration::from_millis(300),
+            ..options
+        };
         let client = connect_with(
             manager(&server, dir.path(), true),
             options,
@@ -758,6 +716,7 @@ async fn a_declined_or_unticked_form_submits_nothing() {
         .await;
         let out = structured(&call(&client, "ans_submit", json!({ "assignment": 1947976 })).await)
             .clone();
+        // a form that went wrong is no reason to hand out a code
         assert_eq!(out["state"], "cancelled", "{out}");
         assert!(codes.lock().unwrap().is_empty());
         assert_eq!(posts(&server, READY).await, 0);
@@ -766,15 +725,14 @@ async fn a_declined_or_unticked_form_submits_nothing() {
 }
 
 #[tokio::test]
-async fn without_forms_a_code_on_the_students_screen_confirms_the_exact_upload() {
+async fn without_forms_an_upload_needs_no_code() {
     let server = MockServer::start().await;
     let base = server.uri();
-    // every call reads a preview first (5 calls), and the upload reads the page once more
-    // before sending: six times the empty page, then the page with the file
+    // the plan and the upload see the empty page, the check afterwards the file
     dp19(
         &server,
         fixture("uploads_open.html", &base),
-        6,
+        2,
         with_file(&base, "verslag.pdf"),
     )
     .await;
@@ -783,80 +741,22 @@ async fn without_forms_a_code_on_the_students_screen_confirms_the_exact_upload()
     let files = tempfile::tempdir().unwrap();
     let file = files.path().join("verslag.pdf");
     std::fs::write(&file, b"%PDF synthetic").unwrap();
-    let other = files.path().join("ander.pdf");
-    std::fs::write(&other, b"other").unwrap();
     let (options, codes) = opts_codes();
     let client = connect_with(manager(&server, dir.path(), true), options, ()).await;
-    let args = json!({ "assignment": 1947976, "path": file });
-
-    let result = call(&client, "ans_upload", args.clone()).await;
-    let out = structured(&result).clone();
-    assert_eq!(out["state"], "confirmation_required", "{out}");
-    let summary = out["summary"].as_str().unwrap();
-    assert!(
-        summary.contains("\"verslag.pdf\" (14 bytes)")
-            && summary.contains("\"TN ICT Propedeuse BC1 september 26/27\""),
-        "{out}"
-    );
-    assert!(
-        out["message"]
-            .as_str()
-            .unwrap()
-            .contains("shown on the student's screen"),
-        "{out}"
-    );
-    assert_eq!(out["expires_in_secs"], 600);
-    // the code went only to the student's screen
-    let shown_code = shown(&codes);
-    assert_eq!(shown_code.tool, "ans_upload");
-    assert_eq!(shown_code.summary, summary);
-    let code = shown_code.code.clone();
-    assert_eq!(code.len(), 8, "{code}");
-    assert!(
-        code.chars()
-            .all(|c| "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c)),
-        "{code}"
-    );
-    assert!(out.get("confirm_token").is_none(), "{out}");
-    assert!(!format!("{result:?}").contains(&code), "{result:?}");
-    assert_eq!(posts(&server, OBJECT).await, 0);
-
-    // a code for this file does not upload another one, and is used up by trying
-    let text = error_text(
+    let out = structured(
         &call(
             &client,
             "ans_upload",
-            json!({ "assignment": 1947976, "path": other, "confirm_token": code }),
+            json!({ "assignment": 1947976, "path": file }),
         )
         .await,
-    );
-    assert!(text.contains("different action"), "{text}");
-    let text = error_text(
-        &call(
-            &client,
-            "ans_upload",
-            json!({ "assignment": 1947976, "path": file, "confirm_token": code }),
-        )
-        .await,
-    );
-    assert!(text.contains("unknown or was already used"), "{text}");
-    assert_eq!(posts(&server, OBJECT).await, 0);
-    assert_eq!(posts(&server, "/uploads").await, 0);
-
-    // a fresh preview, then its code as the student types it
-    codes.lock().unwrap().clear();
-    structured(&call(&client, "ans_upload", args.clone()).await);
-    let code = shown(&codes).code;
-    let typed = format!("{}-{}", &code[..4], &code[4..]).to_lowercase();
-    let mut confirmed = args.clone();
-    confirmed["confirm_token"] = json!(typed);
-    let out = structured(&call(&client, "ans_upload", confirmed.clone()).await).clone();
-    assert_eq!(out["state"], "done", "{out}");
+    )
+    .clone();
+    assert_eq!(out["upload"]["name"], "verslag.pdf", "{out}");
+    assert!(out.get("state").is_none(), "{out}");
+    assert!(codes.lock().unwrap().is_empty());
     assert_eq!(posts(&server, OBJECT).await, 1);
-    // the code worked once
-    let text = error_text(&call(&client, "ans_upload", confirmed).await);
-    assert!(text.contains("unknown or was already used"), "{text}");
-    assert_eq!(posts(&server, OBJECT).await, 1);
+    assert_eq!(posts(&server, "/uploads").await, 1);
     client.cancel().await.unwrap();
 }
 
@@ -876,11 +776,7 @@ async fn a_wrong_code_uses_up_the_actions_code() {
     let client = connect_with(manager(&server, dir.path(), true), options, ()).await;
     structured(&call(&client, "ans_submit", json!({ "assignment": 1947976 })).await);
     let code = shown(&codes).code;
-    let wrong = if code == "AAAAAAAA" {
-        "BBBBBBBB"
-    } else {
-        "AAAAAAAA"
-    };
+    let wrong = if code == "0000" { "1111" } else { "0000" };
     for token in [wrong, code.as_str()] {
         let text = error_text(
             &call(
@@ -922,74 +818,6 @@ async fn without_a_way_to_show_the_code_nothing_is_offered() {
     );
     assert!(result.structured_content.is_none(), "{result:?}");
     assert_eq!(posts(&server, READY).await, 0);
-    client.cancel().await.unwrap();
-}
-
-#[tokio::test]
-async fn a_file_changed_after_the_preview_is_refused() {
-    let server = MockServer::start().await;
-    let base = server.uri();
-    dp19(
-        &server,
-        fixture("uploads_open.html", &base),
-        9,
-        fixture("uploads_open.html", &base),
-    )
-    .await;
-    let dir = tempfile::tempdir().unwrap();
-    // the file to upload lives outside the server's state dir
-    let files = tempfile::tempdir().unwrap();
-    let file = files.path().join("verslag.pdf");
-    std::fs::write(&file, b"first").unwrap();
-    let (options, codes) = opts_codes();
-    let client = connect_with(manager(&server, dir.path(), true), options, ()).await;
-    let args = json!({ "assignment": 1947976, "path": file });
-    structured(&call(&client, "ans_upload", args.clone()).await);
-    let code = shown(&codes).code;
-    std::fs::write(&file, b"second version").unwrap();
-    let mut confirmed = args;
-    confirmed["confirm_token"] = json!(code);
-    let text = error_text(&call(&client, "ans_upload", confirmed).await);
-    assert!(text.contains("different action"), "{text}");
-    assert_eq!(posts(&server, OBJECT).await, 0);
-    assert_eq!(posts(&server, "/uploads").await, 0);
-    client.cancel().await.unwrap();
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_symlink_pointed_elsewhere_after_the_preview_is_refused() {
-    let server = MockServer::start().await;
-    let base = server.uri();
-    dp19(
-        &server,
-        fixture("uploads_open.html", &base),
-        9,
-        fixture("uploads_open.html", &base),
-    )
-    .await;
-    let dir = tempfile::tempdir().unwrap();
-    // the file to upload lives outside the server's state dir
-    let files = tempfile::tempdir().unwrap();
-    let a = files.path().join("a.pdf");
-    let b = files.path().join("b.pdf");
-    std::fs::write(&a, b"same").unwrap();
-    std::fs::write(&b, b"same").unwrap();
-    let link = files.path().join("verslag.pdf");
-    std::os::unix::fs::symlink(&a, &link).unwrap();
-    let (options, codes) = opts_codes();
-    let client = connect_with(manager(&server, dir.path(), true), options, ()).await;
-    let args = json!({ "assignment": 1947976, "path": link });
-    structured(&call(&client, "ans_upload", args.clone()).await);
-    let code = shown(&codes).code;
-    std::fs::remove_file(&link).unwrap();
-    std::os::unix::fs::symlink(&b, &link).unwrap();
-    let mut confirmed = args;
-    confirmed["confirm_token"] = json!(code);
-    let text = error_text(&call(&client, "ans_upload", confirmed).await);
-    assert!(text.contains("different action"), "{text}");
-    assert_eq!(posts(&server, OBJECT).await, 0);
-    assert_eq!(posts(&server, "/uploads").await, 0);
     client.cancel().await.unwrap();
 }
 
@@ -1132,18 +960,16 @@ async fn an_expired_token_does_nothing() {
 async fn a_submit_with_its_token() {
     let server = MockServer::start().await;
     let base = server.uri();
-    // four calls read a preview, the submit reads the page once more before posting: five
+    // three calls read a preview, the submit reads the page once more before posting: four
     // times the page with the file, then "Ingeleverd"
     dp19(
         &server,
         fixture("uploads_ready.html", &base),
-        5,
+        4,
         submitted(&base),
     )
     .await;
     let dir = tempfile::tempdir().unwrap();
-    // the file to upload lives outside the server's state dir
-    let files = tempfile::tempdir().unwrap();
     let (options, codes) = opts_codes();
     let client = connect_with(manager(&server, dir.path(), true), options, ()).await;
 
@@ -1157,26 +983,18 @@ async fn a_submit_with_its_token() {
             && summary.contains("cannot be undone"),
         "{summary}"
     );
+    // the code is 4 digits, only on the student's screen
     let token = shown(&codes).code;
+    assert_eq!(token.len(), 4, "{token}");
+    assert!(token.chars().all(|c| c.is_ascii_digit()), "{token}");
+    assert!(!out.to_string().contains(&token), "{out}");
     codes.lock().unwrap().clear();
-    // a token of a submit is not one of an upload
-    let file = files.path().join("x.pdf");
-    std::fs::write(&file, b"x").unwrap();
-    let text = error_text(
-        &call(
-            &client,
-            "ans_upload",
-            json!({ "assignment": 1947976, "path": file, "confirm_token": token }),
-        )
-        .await,
-    );
-    assert!(text.contains("different action"), "{text}");
-    assert_eq!(posts(&server, OBJECT).await, 0);
-    assert_eq!(posts(&server, "/uploads").await, 0);
     assert_eq!(posts(&server, READY).await, 0);
 
+    // a fresh preview, then its code as the student types it
     structured(&call(&client, "ans_submit", json!({ "assignment": 1947976 })).await);
-    let token = shown(&codes).code;
+    let code = shown(&codes).code;
+    let token = format!("{} {}", &code[..2], &code[2..]);
     let out = structured(
         &call(
             &client,
@@ -1276,8 +1094,8 @@ async fn the_default_options_show_no_real_notification() {
     let shown = opts
         .confirm_notifier
         .show(ConfirmCode {
-            tool: "ans_upload".into(),
-            code: "ABCD1234".into(),
+            tool: "ans_submit".into(),
+            code: "1234".into(),
             summary: "test".into(),
         })
         .await;

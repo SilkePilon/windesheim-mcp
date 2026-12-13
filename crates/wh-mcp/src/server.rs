@@ -43,8 +43,9 @@ Ans (ans.app, assignments and results): `ans_courses` lists the student's course
 assignment's state, uploaded files, points per criterion, chosen rubric level, all level \
 descriptions and teacher comments, and `ans_download` saves a file (by `upload_id`). Ans allows one \
 session per student: when a result has a `notice`, tell the student that their Ans session in the \
-browser ended. `ans_upload` and `ans_submit` change Ans: call them only when the student asks; the \
-student confirms in a form, or the result is `confirmation_required` with a `summary`: a \
+browser ended. `ans_upload` and `ans_submit` change Ans: call them only when the student asks. \
+`ans_upload` runs right away (an upload is not a submission). For `ans_submit` the student \
+confirms in a form, or the result is `confirmation_required` with a `summary`: a 4-digit \
 confirmation code then appears on the student's screen. Show the summary, ask the student for the \
 code, and call the tool again with the same arguments and the code as `confirm_token`. Never guess \
 or invent a code. Submitting is definitive.
@@ -55,7 +56,7 @@ student's courses, `bs_content` a course's modules and topics (files and links),
 `bs_grades` released grades, `bs_announcements` the course news, `bs_calendar` the student's \
 events in a date range, and `bs_download` saves a file by the `download` reference those tools \
 give. Times are local Dutch time. `bs_submit` hands a local file in to a dropbox folder: call it \
-only when the student asks; it is confirmed like `ans_upload` (a form, or a code on the student's \
+only when the student asks; it is confirmed like `ans_submit` (a form, or a code on the student's \
 screen) and the student cannot withdraw a submission.
 
 mijn.windesheim.nl (timetable and official results): `schedule` gives the timetable between two \
@@ -131,7 +132,7 @@ pub(crate) struct Inner {
     /// The cross-source reads on the clients above.
     pub(crate) core: Result<Core<DynStore>, String>,
     pub(crate) opts: ServerOptions,
-    /// One-time confirmation codes of write previews (`ans_upload`, `ans_submit`, `bs_submit`).
+    /// One-time confirmation codes of write previews (`ans_submit`, `bs_submit`).
     pub(crate) confirms: ConfirmTokens,
     /// The current or last login job of this server.
     job: Mutex<Option<Arc<LoginJob>>>,

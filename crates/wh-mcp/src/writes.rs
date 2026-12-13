@@ -1,6 +1,7 @@
-//! Source-neutral parts of every tool: a source client's answer as tool output, and the
-//! confirmed write (preview → the student's confirmation in a form or by a code on their screen →
-//! one write). Every write tool uses it (`ans_upload`, `ans_submit`, `bs_submit`).
+//! Source-neutral parts of every tool: a source client's answer as tool output, the confirmed
+//! write (preview → the student's confirmation in a form or by a code on their screen → one
+//! write; `ans_submit`, `bs_submit`) and the direct write without confirmation (`ans_upload`:
+//! an upload is not a submission).
 
 use std::future::Future;
 
@@ -114,10 +115,33 @@ impl WhServer {
                 if let Ok(core) = &self.inner.core {
                     core.invalidate();
                 }
-                let (done, notice) = self.write_answer(outcome, texts, preview_notice).await?;
+                let (done, notice) = self
+                    .write_answer(outcome, texts, true, preview_notice)
+                    .await?;
                 Ok((Written::Done(done), notice))
             }
         }
+    }
+
+    /// Run `write` once without asking the student (they asked for it, and it is not
+    /// definitive). `preview_notice` (a re-login while reading the plan) is reported either way.
+    pub(crate) async fn direct_write<D, E, Fut>(
+        &self,
+        texts: WriteTexts,
+        preview_notice: Option<String>,
+        write: impl FnOnce() -> Fut,
+    ) -> Result<(D, Option<String>), String>
+    where
+        E: SourceError,
+        Fut: Future<Output = Outcome<D, E>>,
+    {
+        let outcome = write().await;
+        // the write may have changed the lists `deadlines` and `whats_new` keep
+        if let Ok(core) = &self.inner.core {
+            core.invalidate();
+        }
+        self.write_answer(outcome, texts, false, preview_notice)
+            .await
     }
 
     /// The student's confirmation of the action `fingerprint`: the code passed back, else the
@@ -167,15 +191,24 @@ impl WhServer {
         }
     }
 
-    /// The site's answer to a confirmed write and the re-login notice, or the tool's error text.
+    /// The site's answer to a write and the re-login notice, or the tool's error text.
     /// `preview_notice` is reported either way. A session renewed before the write sent
-    /// nothing, and the code is used up: a new preview is needed.
+    /// nothing; a `confirmed` write's code is used up, so it needs a new preview.
     async fn write_answer<T, E: SourceError>(
         &self,
         outcome: Outcome<T, E>,
         texts: WriteTexts,
+        confirmed: bool,
         preview_notice: Option<String>,
     ) -> Result<(T, Option<String>), String> {
+        let again = if confirmed {
+            format!(
+                "Call `{}` without `confirm_token` for a new preview.",
+                texts.tool
+            )
+        } else {
+            format!("Call `{}` again.", texts.tool)
+        };
         let relogin = match &outcome {
             Err(e) => renewal_notice(e.renewal()),
             Ok(answer) => renewal_notice(answer.renewal),
@@ -185,9 +218,8 @@ impl WhServer {
             Err(e) if matches!(e.root(), SessionError::SessionRenewed) => Err(with_notice(
                 format!(
                     "the {} session had expired and was renewed without 2FA before anything \
-                     was sent; nothing was sent. Call `{}` without `confirm_token` for a new \
-                     preview.",
-                    texts.site, texts.tool
+                     was sent; nothing was sent. {again}",
+                    texts.site
                 ),
                 notice.as_deref(),
             )),
