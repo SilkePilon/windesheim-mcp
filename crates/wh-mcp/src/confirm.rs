@@ -176,18 +176,30 @@ impl TokenError {
     }
 }
 
-/// At most [`MAX_CODES`] codes per action in [`CODE_WINDOW`].
+/// Why no new code was issued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TooManyCodes;
+pub enum TooManyCodes {
+    /// At most [`MAX_CODES`] codes per action in [`CODE_WINDOW`].
+    ForAction,
+    /// At most [`MAX_PENDING`] valid codes at once, for all actions together.
+    Waiting,
+}
 
 impl TooManyCodes {
     /// The tool's error text.
     pub fn text(self, tool: &str) -> String {
-        format!(
-            "{MAX_CODES} confirmation codes were already shown for this exact action in the last \
-             10 minutes; nothing was done. Ask the student for the code on their screen, or call \
-             `{tool}` again later."
-        )
+        match self {
+            TooManyCodes::ForAction => format!(
+                "{MAX_CODES} confirmation codes were already shown for this exact action in the \
+                 last 10 minutes; nothing was done. Ask the student for the code on their screen, \
+                 or call `{tool}` again later."
+            ),
+            TooManyCodes::Waiting => format!(
+                "{MAX_PENDING} confirmation codes are already waiting for the student; nothing \
+                 was done. Ask the student for the code on their screen, or call `{tool}` again \
+                 in a few minutes."
+            ),
+        }
     }
 }
 
@@ -196,6 +208,9 @@ impl TooManyCodes {
 pub const MAX_CODES: usize = 3;
 /// See [`MAX_CODES`].
 pub const CODE_WINDOW: Duration = Duration::from_secs(600);
+/// How many codes may be valid at once, for all actions together. Far below the 10,000 possible
+/// codes, so a free one is always found quickly, and enough for one student.
+pub const MAX_PENDING: usize = 20;
 
 /// How many digits a code has.
 const CODE_LEN: usize = 4;
@@ -235,23 +250,29 @@ impl ConfirmTokens {
     }
 
     /// A new code (4 random digits) for the action `fingerprint`.
-    /// At most [`MAX_CODES`] per fingerprint in [`CODE_WINDOW`], used or not.
+    /// At most [`MAX_CODES`] per fingerprint in [`CODE_WINDOW`], used or not, and at most
+    /// [`MAX_PENDING`] valid codes at once.
     pub fn issue(&self, fingerprint: &str) -> Result<String, TooManyCodes> {
         let now = Instant::now();
-        {
-            let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
-            issued.retain(|_, times| {
-                times.retain(|t| now.duration_since(*t) < CODE_WINDOW);
-                !times.is_empty()
-            });
-            let times = issued.entry(fingerprint.to_owned()).or_default();
-            if times.len() >= MAX_CODES {
-                return Err(TooManyCodes);
-            }
-            times.push(now);
-        }
+        // lock order: `issued`, then `pending` (`redeem` and `revoke` take only `pending`)
+        let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
+        issued.retain(|_, times| {
+            times.retain(|t| now.duration_since(*t) < CODE_WINDOW);
+            !times.is_empty()
+        });
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.retain(|_, p| p.expires > now);
+        if issued
+            .get(fingerprint)
+            .is_some_and(|times| times.len() >= MAX_CODES)
+        {
+            return Err(TooManyCodes::ForAction);
+        }
+        if pending.len() >= MAX_PENDING {
+            return Err(TooManyCodes::Waiting);
+        }
+        issued.entry(fingerprint.to_owned()).or_default().push(now);
+        // at most MAX_PENDING of the 10,000 codes are taken: this ends quickly
         let code = loop {
             let code = format!(
                 "{:0width$}",
@@ -324,10 +345,31 @@ mod tests {
             // even used or withdrawn codes count
             tokens.revoke(&t);
         }
-        assert_eq!(tokens.issue("upload a"), Err(TooManyCodes));
-        assert!(TooManyCodes.text("ans_upload").contains("10 minutes"));
+        assert_eq!(tokens.issue("upload a"), Err(TooManyCodes::ForAction));
+        assert!(
+            TooManyCodes::ForAction
+                .text("ans_submit")
+                .contains("10 minutes")
+        );
         // another action has its own limit
         assert!(tokens.issue("upload b").is_ok());
+    }
+
+    #[test]
+    fn at_most_twenty_codes_wait_at_once() {
+        let tokens = ConfirmTokens::new(Duration::from_secs(600));
+        let codes: Vec<String> = (0..MAX_PENDING)
+            .map(|i| tokens.issue(&format!("submit {i}")).unwrap())
+            .collect();
+        assert_eq!(tokens.issue("submit new"), Err(TooManyCodes::Waiting));
+        assert!(
+            TooManyCodes::Waiting
+                .text("ans_submit")
+                .contains("already waiting")
+        );
+        // a refused request is not counted against its action
+        assert_eq!(tokens.redeem(&codes[0], "submit 0"), Ok(()));
+        assert!(tokens.issue("submit new").is_ok());
     }
 
     #[test]

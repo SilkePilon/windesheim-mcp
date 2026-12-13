@@ -173,7 +173,7 @@ Read-only unless marked ✍️ (requires confirmation).
 | Ans | `ans_assignments(course?, status?)` | |
 | | `ans_result(assignment)` | Points per criterion, chosen level, all level descriptions, teacher comments, files |
 | | `ans_download(file)` | Returns path or resource link |
-| | ✍️ `ans_upload(assignment, path)` | |
+| | `ans_upload(assignment, path)` | Writes, but without confirmation: an upload is not a submission (decision 2026-12-13) |
 | | ✍️ `ans_submit(assignment)` | `destructiveHint` |
 | Brightspace | `bs_courses(all?)`, `bs_content(course, path?)`, `bs_download(item, dir?)` | `item`: the `download` reference the read tools give |
 | | `bs_assignments(course?)`, `bs_grades(course?)`, `bs_announcements(course?, since?)`, `bs_calendar(from?, to?)` | No read state in Valence, so `since` instead of `unread` |
@@ -183,18 +183,14 @@ Read-only unless marked ✍️ (requires confirmation).
 
 Tool names and descriptions in English; source data passed through as-is (mostly Dutch).
 
-**Update (decision 2026-12-13, author):** `ans_upload` runs without confirmation (an upload is not a
-submission); only `ans_submit` and `bs_submit` are confirmed, and the code is 4 digits instead of 8 Crockford
-base32 characters. Every other rule below stays (binding, single use, 3 codes per action per 10 minutes).
-
-**Confirming writes (decision 2026-12-02, author).** `ans_upload`/`ans_submit` show a summary (assignment,
-course, file names and sizes; Ans text quoted and escaped) in a form. Only when the client cannot show forms
+**Confirming writes (decision 2026-12-02, author; updated 2026-12-13).** `ans_submit`/`bs_submit` show a
+summary (assignment, course, file names and sizes; Ans text quoted and escaped) in a form. Only when the client cannot show forms
 (no form elicitation, or protocol 2026-07-28, which forbids server-to-client requests) does the server issue a
-code: 8 Crockford base32 characters (≈40 bits), bound to the exact action (assignment, canonical path, size,
+code: 4 digits (until 2026-12-13: 8 Crockford base32 characters), bound to the exact action (assignment, canonical path, size,
 mtime, device and inode; or the ids of the files on Ans), single use (every attempt uses it up, and a wrong
 code withdraws the action's code), valid 10 minutes, shown only as a desktop notification. At most 3 codes
 are issued per exact action in 10 minutes (used or not); a fourth request is refused, so an agent cannot keep
-asking for codes. When no notification can be shown (headless, no notification daemon), the tool refuses: "use
+asking for codes, and at most 20 codes are valid at once across all actions. When no notification can be shown (headless, no notification daemon), the tool refuses: "use
 an MCP client that supports confirmation forms"; the code is never returned to the agent. Every other form
 failure (declined, unticked, timeout, unparsable answer, no content, transport error) counts as cancelled:
 nothing is sent and no code is issued. The server's default options show no code at all; `serve` sets the
