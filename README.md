@@ -41,12 +41,12 @@ Uploading and submitting have only run against a mock server so far, so your fir
 
 ```sh
 # macOS and Linux
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.1/windesheim-mcp-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.2/windesheim-mcp-installer.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.1/windesheim-mcp-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.2/windesheim-mcp-installer.ps1 | iex"
 ```
 
 Then store your account and log in once:

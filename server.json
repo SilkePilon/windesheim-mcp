@@ -7,29 +7,29 @@
     "url": "https://github.com/SilkePilon/windesheim-mcp",
     "source": "github"
   },
-  "version": "2.0.0-alpha.1",
+  "version": "2.0.0-alpha.2",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.1/windesheim-mcp-darwin.mcpb",
+      "identifier": "https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.2/windesheim-mcp-darwin.mcpb",
       "fileSha256": "SET_BY_CI",
       "transport": { "type": "stdio" }
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.1/windesheim-mcp-win32-x86_64.mcpb",
+      "identifier": "https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.2/windesheim-mcp-win32-x86_64.mcpb",
       "fileSha256": "SET_BY_CI",
       "transport": { "type": "stdio" }
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.1/windesheim-mcp-linux-x86_64.mcpb",
+      "identifier": "https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.2/windesheim-mcp-linux-x86_64.mcpb",
       "fileSha256": "SET_BY_CI",
       "transport": { "type": "stdio" }
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.1/windesheim-mcp-linux-aarch64.mcpb",
+      "identifier": "https://github.com/SilkePilon/windesheim-mcp/releases/download/v2.0.0-alpha.2/windesheim-mcp-linux-aarch64.mcpb",
       "fileSha256": "SET_BY_CI",
       "transport": { "type": "stdio" }
     }
