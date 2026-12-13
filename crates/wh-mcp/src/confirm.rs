@@ -196,9 +196,9 @@ impl TooManyCodes {
             ),
             TooManyCodes::Waiting => format!(
                 "{MAX_PENDING} confirmation codes are already waiting for the student, so no new \
-                 code was shown for this action and nothing was done. A code on the student's \
-                 screen belongs to another action and will not work here. Call `{tool}` again \
-                 in a few minutes, when older codes have expired."
+                 code was shown for this action and nothing was done. Only a code shown earlier \
+                 for this exact action works here; otherwise call `{tool}` again in a few \
+                 minutes, when older codes have expired."
             ),
         }
     }
