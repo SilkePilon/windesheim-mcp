@@ -1,6 +1,6 @@
 //! The MCP server (rmcp, stdio): session tools (`login`, `login_wait`, `login_code`, `status`,
 //! `logout`), Ans tools (`ans_courses`, `ans_assignments`, `ans_result`, `ans_download`, and
-//! the confirmed writes `ans_upload` and `ans_submit`) and Brightspace tools (`bs_courses`,
+//! the write `ans_upload` and the confirmed write `ans_submit`) and Brightspace tools (`bs_courses`,
 //! `bs_content`, `bs_assignments`, `bs_grades`, `bs_announcements`, `bs_calendar`,
 //! `bs_download`, and the confirmed write `bs_submit`) and mijn.windesheim tools (`schedule`,
 //! `study_progress`, `official_results`, `mijn_news`), and the cross-source tools `deadlines`,

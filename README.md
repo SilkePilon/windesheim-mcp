@@ -23,7 +23,7 @@
 
 ---
 
-An MCP server for Windesheim students. Claude, Cursor, OpenCode, T3 Code or any other MCP client can read your assignments, results and rubric feedback on Ans, your course content, grades and announcements on Brightspace, and your timetable and official results on mijn.windesheim.nl. It can download files and, only after you confirm, upload and submit your work.
+An MCP server for Windesheim students. Claude, Cursor, OpenCode, T3 Code or any other MCP client can read your assignments, results and rubric feedback on Ans, your course content, grades and announcements on Brightspace, and your timetable and official results on mijn.windesheim.nl. It can download files, upload your work, and, only after you confirm, submit it.
 
 One program, written in Rust. No browser, and no account anywhere except your own Windesheim one.
 
@@ -74,9 +74,9 @@ Every client shares one encrypted session, so logging in once is enough for all 
 
 After several ignored or failed 2FA requests, Microsoft blocks new ones for a while. Wait a quarter of an hour.
 
-## Writing is always confirmed
+## Submitting is always confirmed
 
-`ans_upload`, `ans_submit` and `bs_submit` only run after you confirm. Clients that can show forms ask you with a confirm button. In other clients a confirmation code appears as a desktop notification, and you give it to the agent only if you agree. A Brightspace submission can't be withdrawn, and an Ans submit can't be undone.
+`ans_submit` and `bs_submit` only run after you confirm. Clients that can show forms ask you with a confirm button. In other clients a 4-digit confirmation code appears as a desktop notification, and you give it to the agent only if you agree. A Brightspace submission can't be withdrawn, and an Ans submit can't be undone. `ans_upload` runs without a code: an uploaded file is not submitted yet.
 
 ## Command line
 

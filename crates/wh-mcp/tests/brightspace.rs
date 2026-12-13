@@ -590,7 +590,7 @@ async fn a_wrong_reused_or_mismatched_code_submits_nothing() {
     // a code nobody issued
     call(&client, "bs_submit", args.clone()).await;
     let mut guess = args.clone();
-    guess["confirm_token"] = json!("0000-0000");
+    guess["confirm_token"] = json!(if code() == "0000" { "1111" } else { "0000" });
     error_text(&call(&client, "bs_submit", guess).await);
     // the failed guess used up the real code too
     let mut used = args.clone();

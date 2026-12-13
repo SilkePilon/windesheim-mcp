@@ -2,8 +2,8 @@
 //! with a summary of what will happen. A client that cannot show forms gets a preview, and the
 //! student gets a one-time confirmation code on their own screen (a desktop notification, never
 //! the tool result): the agent cannot confirm on the student's behalf, it has to ask the student
-//! for the code. The code is short (8 Crockford base32 characters, 40 bits), bound to the exact
-//! action, used up by every attempt and valid for a few minutes.
+//! for the code. The code is 4 digits, bound to the exact action, used up by every attempt (a
+//! wrong guess also withdraws the action's code) and valid for a few minutes.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -72,9 +72,9 @@ pub async fn ask(ctx: &RequestContext<RoleServer>, summary: &str, wait: Duration
 /// A confirmation code for the student's screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmCode {
-    /// The tool the code confirms (`ans_upload`, `ans_submit`).
+    /// The tool the code confirms (`ans_submit`, `bs_submit`).
     pub tool: String,
-    /// 8 characters, Crockford base32.
+    /// 4 digits.
     pub code: String,
     /// What the student agrees to by giving the code.
     pub summary: String,
@@ -197,21 +197,14 @@ pub const MAX_CODES: usize = 3;
 /// See [`MAX_CODES`].
 pub const CODE_WINDOW: Duration = Duration::from_secs(600);
 
-/// Crockford's base32 alphabet (no I, L, O, U).
-const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const CODE_LEN: usize = 8;
+/// How many digits a code has.
+const CODE_LEN: usize = 4;
 
-/// A code as the student typed it: case, spaces and dashes do not matter, and I/L read as 1, O
-/// as 0 (Crockford).
+/// A code as the student typed it: spaces and dashes do not matter.
 fn normalize(typed: &str) -> String {
     typed
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
-        .map(|c| match c.to_ascii_uppercase() {
-            'I' | 'L' => '1',
-            'O' => '0',
-            c => c,
-        })
         .collect()
 }
 
@@ -241,7 +234,7 @@ impl ConfirmTokens {
         self.ttl
     }
 
-    /// A new code (8 random Crockford base32 characters) for the action `fingerprint`.
+    /// A new code (4 random digits) for the action `fingerprint`.
     /// At most [`MAX_CODES`] per fingerprint in [`CODE_WINDOW`], used or not.
     pub fn issue(&self, fingerprint: &str) -> Result<String, TooManyCodes> {
         let now = Instant::now();
@@ -260,12 +253,11 @@ impl ConfirmTokens {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.retain(|_, p| p.expires > now);
         let code = loop {
-            let mut raw = [0u8; CODE_LEN];
-            rand::fill(&mut raw);
-            let code: String = raw
-                .iter()
-                .map(|b| char::from(ALPHABET[usize::from(b & 31)]))
-                .collect();
+            let code = format!(
+                "{:0width$}",
+                rand::random_range(0..10u32.pow(CODE_LEN as u32)),
+                width = CODE_LEN
+            );
             if !pending.contains_key(&code) {
                 break code;
             }
@@ -313,8 +305,8 @@ mod tests {
     fn a_code_works_once_and_only_for_its_action() {
         let tokens = ConfirmTokens::new(Duration::from_secs(60));
         let t = tokens.issue("upload a").unwrap();
-        assert_eq!(t.len(), 8);
-        assert!(t.bytes().all(|b| ALPHABET.contains(&b)), "{t}");
+        assert_eq!(t.len(), CODE_LEN);
+        assert!(t.bytes().all(|b| b.is_ascii_digit()), "{t}");
         assert_eq!(tokens.redeem(&t, "upload b"), Err(TokenError::Mismatch));
         // used up by the failed attempt
         assert_eq!(tokens.redeem(&t, "upload a"), Err(TokenError::Unknown));
@@ -342,9 +334,9 @@ mod tests {
     fn codes_are_typed_loosely() {
         let tokens = ConfirmTokens::new(Duration::from_secs(60));
         let t = tokens.issue("submit").unwrap();
-        let typed = format!(" {}-{} ", &t[..4], &t[4..]).to_lowercase();
+        let typed = format!(" {} {} ", &t[..2], &t[2..]);
         assert_eq!(tokens.redeem(&typed, "submit"), Ok(()));
-        assert_eq!(normalize("oIl0-abcd"), "0110ABCD");
+        assert_eq!(normalize(" 12-34 "), "1234");
     }
 
     #[test]
@@ -352,11 +344,11 @@ mod tests {
         let tokens = ConfirmTokens::new(Duration::from_secs(60));
         let t = tokens.issue("submit").unwrap();
         let other = tokens.issue("upload").unwrap();
-        let wrong = if t == "00000000" {
-            "11111111"
-        } else {
-            "00000000"
-        };
+        // a code that is neither of the two
+        let wrong = ["0000", "0001", "0002"]
+            .into_iter()
+            .find(|w| *w != t && *w != other)
+            .unwrap();
         assert_eq!(tokens.redeem(wrong, "submit"), Err(TokenError::Unknown));
         assert_eq!(tokens.redeem(&t, "submit"), Err(TokenError::Unknown));
         // another action's code stays

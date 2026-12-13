@@ -1,7 +1,8 @@
 //! The Ans tools (spec §5). Reads use `with_session` (one silent re-login and retry); their
 //! results carry a `notice` when that re-login ended the student's Ans session in the browser.
-//! The writes (`ans_upload`, `ans_submit`) first read a preview, then need the student's
-//! confirmation (form or `confirm_token`), then run once (`with_session_once`).
+//! The writes (`ans_upload`, `ans_submit`) first read a plan and then run once
+//! (`with_session_once`); `ans_submit` (definitive) needs the student's confirmation in between
+//! (form or `confirm_token`), `ans_upload` (not a submission) does not.
 
 use std::path::Path;
 
@@ -15,7 +16,7 @@ use wh_ans::{AnsClient, Phase};
 use crate::DynStore;
 use crate::ans_output::{
     AssignmentOut, AssignmentsOutput, CoursesOutput, DownloadOutput, ResultOutput, SubmitOutput,
-    UploadOutput, download_message, submit_summary, upload_summary,
+    UploadOutput, download_message, submit_summary, upload_message,
 };
 use crate::downloads::{file_link, with_link};
 use crate::output::{WriteState, quoted};
@@ -120,9 +121,6 @@ pub struct UploadArgs {
     pub assignment: u64,
     /// Absolute path of the local file to upload.
     pub path: String,
-    /// After a `confirmation_required` result: the confirmation code the student read on their
-    /// screen and gave you. Only the student has it; never guess one.
-    pub confirm_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -326,11 +324,8 @@ impl WhServer {
 
     #[tool(
         description = "Upload a local file to an open Ans assignment (it is NOT submitted; that \
-                       is `ans_submit`). Only when the student asks. The student confirms a \
-                       summary in a form; without forms the result is `confirmation_required` \
-                       and a confirmation code appears on the student's screen: show the \
-                       `summary`, ask the student for the code and call again with it as \
-                       `confirm_token`.",
+                       is `ans_submit`). Only when the student asks. Runs right away, without a \
+                       confirmation code.",
         annotations(
             title = "Upload a file to Ans",
             read_only_hint = false,
@@ -342,7 +337,6 @@ impl WhServer {
     async fn ans_upload(
         &self,
         Parameters(args): Parameters<UploadArgs>,
-        ctx: RequestContext<RoleServer>,
     ) -> Result<Json<UploadOutput>, String> {
         if !Path::new(&args.path).is_absolute() {
             return Err(format!(
@@ -358,51 +352,16 @@ impl WhServer {
                     .await,
             )
             .await?;
-        let summary = upload_summary(&plan);
-        let mut out = UploadOutput {
-            state: WriteState::Cancelled,
-            summary: summary.clone(),
-            plan: plan.clone(),
-            expires_in_secs: None,
-            upload: None,
-            uploads: Vec::new(),
-            notice: None,
-            message: "The student did not confirm; nothing was uploaded.".into(),
-        };
-        let (written, notice) = self
-            .confirmed_write(
-                &ctx,
-                ANS_UPLOAD,
-                args.confirm_token.as_deref(),
-                &plan.fingerprint(),
-                &summary,
-                notice,
-                || ans.upload(&plan),
-            )
+        let (done, notice) = self
+            .direct_write(ANS_UPLOAD, notice, || ans.upload(&plan))
             .await?;
-        let done = match written {
-            Written::Done(done) => done,
-            Written::Cancelled => return Ok(Json(UploadOutput { notice, ..out })),
-            Written::ConfirmationRequired {
-                expires_in_secs,
-                message,
-            } => {
-                out.state = WriteState::ConfirmationRequired;
-                out.expires_in_secs = Some(expires_in_secs);
-                out.message = message;
-                return Ok(Json(UploadOutput { notice, ..out }));
-            }
-        };
-        out.state = WriteState::Done;
-        out.message = format!(
-            "Uploaded {} to {}. It is not submitted yet: call `ans_submit` when the student \
-             wants to submit.",
-            quoted(&done.upload.name),
-            quoted(&plan.title)
-        );
-        out.upload = Some(done.upload);
-        out.uploads = done.uploads;
-        Ok(Json(UploadOutput { notice, ..out }))
+        Ok(Json(UploadOutput {
+            message: upload_message(&plan, &done.upload.name),
+            plan,
+            upload: done.upload,
+            uploads: done.uploads,
+            notice,
+        }))
     }
 
     #[tool(

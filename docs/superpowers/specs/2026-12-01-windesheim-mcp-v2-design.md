@@ -183,6 +183,10 @@ Read-only unless marked ✍️ (requires confirmation).
 
 Tool names and descriptions in English; source data passed through as-is (mostly Dutch).
 
+**Update (decision 2026-12-13, author):** `ans_upload` runs without confirmation (an upload is not a
+submission); only `ans_submit` and `bs_submit` are confirmed, and the code is 4 digits instead of 8 Crockford
+base32 characters. Every other rule below stays (binding, single use, 3 codes per action per 10 minutes).
+
 **Confirming writes (decision 2026-12-02, author).** `ans_upload`/`ans_submit` show a summary (assignment,
 course, file names and sizes; Ans text quoted and escaped) in a form. Only when the client cannot show forms
 (no form elicitation, or protocol 2026-07-28, which forbids server-to-client requests) does the server issue a
